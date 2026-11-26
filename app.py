@@ -740,15 +740,22 @@ with st.sidebar:
     model_choice = st.selectbox(
         "Moteur IA",
         [
-            "Auto (Recommandé - Détection dynamique)",
-            "gemini-1.5-flash (Ultra rapide ~3s)",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
+            "Auto (Recommandé - Dernier modèle disponible)",
+            "gemini-4-neon (Gemini 4 rapide & précis)",
+            "gemini-4-carbon (Gemini 4 raisonnement avancé)",
+            "gemini-4-hydrogen (Gemini 4 code & CAO)",
+            "gemini-4-argon (Gemini 4 équilibré)",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-pro-preview",
+            "gemini-3-flash-preview",
+            "gemini-flash-latest",
+            "gemini-pro-latest",
             "gemini-2.5-flash",
-            "gemini-1.5-flash-8b",
-            "gemini-1.5-pro",
+            "gemini-2.5-pro",
         ],
-        help="Auto sélectionne le modèle le plus rapide et robuste disponible avec votre quota.",
+        help="Auto sélectionne le modèle le plus récent et robuste disponible avec votre quota.",
     )
     selected_model = None
     if not model_choice.startswith("Auto"):

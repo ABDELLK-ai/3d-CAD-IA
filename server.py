@@ -27,6 +27,8 @@ from dotenv import load_dotenv
 from cad_generator import (
     generate_part,
     generate_part_from_code,
+    get_available_models,
+    DEFAULT_PREFERRED_MODELS,
     PRESET_EXAMPLES,
 )
 
@@ -87,6 +89,17 @@ def health_check():
 def get_presets():
     """Returns available mechanical preset examples."""
     return PRESET_EXAMPLES
+
+
+@app.get("/api/models")
+def get_models(api_key: Optional[str] = None):
+    """Returns available Gemini text/code models for the provided or configured API key."""
+    key = (api_key or "").strip() or os.getenv("GEMINI_API_KEY", "")
+    discovered = get_available_models(key) if key else []
+    return {
+        "discovered": discovered,
+        "preferred": DEFAULT_PREFERRED_MODELS,
+    }
 
 
 @app.post("/api/generate")

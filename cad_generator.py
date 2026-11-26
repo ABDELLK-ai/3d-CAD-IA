@@ -80,15 +80,23 @@ SYSTEM_PROMPT = (
 )
 
 # ─── Gemini REST API Configuration ──────────────────────────────────────────
-# Default candidate models in order of priority (fast text/code models first)
+# Default candidate models in order of priority (latest frontier & fast code models first)
 DEFAULT_PREFERRED_MODELS = [
-    "gemini-1.5-flash",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-1.5-flash-8b",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-pro-preview",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+    "gemini-pro-latest",
     "gemini-2.5-flash",
-    "gemini-1.5-pro",
-    "gemini-pro",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
 ]
 
 # Patterns for models that cannot be used for text-to-CAD generation
@@ -99,9 +107,13 @@ DISALLOWED_PATTERNS = (
     "-video",
     "embedding",
     "imagen",
+    "lyria",
+    "veo",
     "realtime",
     "robotics",
     "medlm",
+    "gemini-decision",
+    "deep-research",
 )
 
 _LAST_USED_MODEL = None
@@ -636,7 +648,7 @@ def description_to_cadquery_code(
         ],
         "generationConfig": {
             "temperature": 0.1,
-            "maxOutputTokens": 8192,
+            "maxOutputTokens": 16384,
         },
     }
 
@@ -671,7 +683,7 @@ def description_to_cadquery_code(
                     errors_encountered.append(f"{candidate} ({api_version}): Aucun contenu dans la réponse")
                     continue
 
-                # Filter out thought parts (used in Gemini 2.0 / 2.5 thinking models)
+                # Filter out thought parts (used in Gemini 2.0 / 2.5 / 3 / 4 thinking models)
                 answer_parts = [p.get("text", "") for p in parts if not p.get("thought", False) and "text" in p]
                 if answer_parts:
                     raw_text = "\n".join(answer_parts)

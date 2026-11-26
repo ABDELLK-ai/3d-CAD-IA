@@ -63,14 +63,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateApiKeyStatus();
   });
 
+  elApiKey.addEventListener('change', refreshAvailableModels);
+
   // 3. Setup tabs
   setupTabs();
 
   // 4. Setup toolbar events
   setupToolbar();
 
-  // 5. Fetch presets from backend & load default
-  await loadPresets();
+  // 5. Fetch presets from backend & load default, plus discover live models
+  await Promise.all([loadPresets(), refreshAvailableModels()]);
 
   // 6. Connect action buttons
   elBtnGenerate.addEventListener('click', onGenerateClicked);
@@ -100,6 +102,38 @@ function updateApiKeyStatus() {
   } else {
     elApiKeyBadge.className = 'badge badge-purple';
     elApiKeyBadge.textContent = '⚡ Mode Démo';
+  }
+}
+
+async function refreshAvailableModels() {
+  try {
+    const key = elApiKey.value.trim();
+    const url = key ? `/api/models?api_key=${encodeURIComponent(key)}` : '/api/models';
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const data = await res.json();
+    const discovered = Array.isArray(data.discovered) ? data.discovered : [];
+    if (!discovered.length) return;
+
+    const existing = new Set(Array.from(elModelSelect.options).map((o) => o.value));
+    let dynamicGroup = elModelSelect.querySelector('optgroup[data-dynamic="true"]');
+    if (dynamicGroup) dynamicGroup.remove();
+
+    const extras = discovered.filter((m) => !existing.has(m));
+    if (extras.length) {
+      dynamicGroup = document.createElement('optgroup');
+      dynamicGroup.label = 'Autres modèles détectés (API)';
+      dynamicGroup.dataset.dynamic = 'true';
+      for (const modelId of extras) {
+        const opt = document.createElement('option');
+        opt.value = modelId;
+        opt.textContent = modelId;
+        dynamicGroup.appendChild(opt);
+      }
+      elModelSelect.appendChild(dynamicGroup);
+    }
+  } catch {
+    // Ignore discovery failures; static curated list remains available
   }
 }
 
