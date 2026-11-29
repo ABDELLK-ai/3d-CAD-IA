@@ -7,7 +7,7 @@
   <title>3D CAD Studio — Générateur CAO Paramétrique par IA</title>
   <link rel="icon"
     href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220%200%20100%20100%22><text y=%22.9em%22 font-size=%2290%22>⚙️</text></svg>">
-  <link rel="stylesheet" href="css/style.css?v=5">
+  <link rel="stylesheet" href="css/style.css?v=10">
 
   <!-- Three.js + STLLoader + OrbitControls (CDN) -->
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
@@ -20,6 +20,9 @@
   <!-- ── Topbar ── -->
   <header class="topbar">
     <div class="brand">
+      <button type="button" id="btnToggleSidebar" class="btn-sidebar-toggle" title="Replier / Déplier le panneau latéral">
+        ◀ Panneau
+      </button>
       <div class="brand-icon">⚙️</div>
       <div class="brand-text">
         <h1>3D CAD Studio</h1>
@@ -27,6 +30,9 @@
       </div>
     </div>
     <div class="topbar-actions">
+      <button type="button" id="btnThemeToggle" class="btn-theme-toggle" title="Basculer entre Thème Sombre et Thème Clair (White Mode)">
+        ☀️ Mode Clair
+      </button>
       <span class="badge badge-purple" id="apiKeyBadge">⚡ Mode Démo</span>
       <a href="https://github.com/ABDELLK-ai/3d-CAD-IA" target="_blank" class="btn-github">
         <svg height="16" width="16" viewBox="0 0 16 16" fill="currentColor">
@@ -41,153 +47,242 @@
   <!-- ── Main Application ── -->
   <main class="app-container">
 
-    <!-- ── Left Sidebar Controls ── -->
-    <aside class="sidebar">
+    <!-- ── Left Sidebar (Expandable Panel + Persistent Icon Rail) ── -->
+    <aside class="sidebar" id="appSidebar">
 
-      <!-- Section: API Configuration -->
-      <div class="section-card">
-        <div class="section-header">
-          <span>🔑 Configuration API</span>
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="apiKeyInput">Clé API Google Gemini</label>
-          <input type="password" id="apiKeyInput" class="input-text" placeholder="AIzaSy...">
-          <span class="helper-text">
-            Clé gratuite sur <a href="https://aistudio.google.com/" target="_blank">Google AI Studio</a>. Laissez vide
-            pour utiliser les modèles du mode démo.
-          </span>
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="modelSelect">Moteur IA</label>
-          <select id="modelSelect" class="select-ctrl">
-            <option value="auto">Auto (Dernier modèle disponible — Recommandé)</option>
-            <option value="gemini-4-neon">Gemini 4 Neon (Ultra-rapide &amp; précis)</option>
-            <option value="gemini-4-carbon">Gemini 4 Carbon (Raisonnement avancé)</option>
-            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Code &amp; CAO)</option>
-            <option value="gemini-4-argon">Gemini 4 Argon (Équilibré)</option>
-            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-            <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
-            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
-            <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro (Preview)</option>
-            <option value="gemini-3-flash-preview">Gemini 3 Flash (Preview)</option>
-            <option value="gemini-flash-latest">Gemini Flash (Latest alias)</option>
-            <option value="gemini-pro-latest">Gemini Pro (Latest alias)</option>
-            <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-            <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- Section: Preset Library -->
-      <div class="section-card">
-        <div class="section-header">
-          <span>⚡ Modèles Prédéfinis (Démo)</span>
-        </div>
-        <div class="field-group">
-          <select id="presetSelect" class="select-ctrl"></select>
-          <button type="button" id="btnLoadPreset" class="btn-secondary">
-            ⚡ Charger l'exemple
-          </button>
-        </div>
-      </div>
-
-      <!-- Section: Custom Description & Generation -->
-      <div class="section-card">
-        <div class="section-header">
-          <span>📝 Description de la Pièce</span>
-        </div>
-        <div class="field-group">
-          <textarea id="promptInput" class="textarea-prompt"
-            placeholder="Ex: Plaque rectangulaire 100x60x10mm avec 4 trous de 8mm aux coins..."></textarea>
-        </div>
-        <button type="button" id="btnGenerate" class="btn-primary">
-          <span>⚙️</span> Générer la géométrie 3D
+      <!-- Mini Icon Rail (visible when sidebar is collapsed) -->
+      <div class="sidebar-rail" id="sidebarRail" aria-label="Menu latéral réduit">
+        <button type="button" id="btnRailExpand" class="rail-btn rail-expand-btn" title="Déplier le panneau latéral">
+          ▶
+        </button>
+        <div class="rail-sep"></div>
+        <button type="button" class="rail-btn" data-open-section="secPlanes" title="Plans de Référence CATIA (XY / YZ / ZX)">
+          📐
+        </button>
+        <button type="button" class="rail-btn" data-open-section="secPresets" title="Exemples Prédéfinis">
+          ⚡
+        </button>
+        <button type="button" class="rail-btn" data-open-section="secExports" title="Téléchargement & Exports CAO (STEP, IGES, DXF, STL)">
+          📥
+        </button>
+        <button type="button" class="rail-btn" data-open-section="apiOptionsAccordion" title="Options API Gemini (Optionnel)">
+          🔑
         </button>
       </div>
 
-      <!-- Section: Web Harness (ChatGPT / Gemini Web / Claude) -->
-      <div class="section-card">
-        <div class="section-header">
-          <span>🌐 Web Harness (Sans clé API)</span>
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="harnessDescInput">Description de la pièce</label>
-          <textarea id="harnessDescInput" class="textarea-prompt" style="min-height: 75px;"
-            placeholder="Décrivez votre pièce mécanique (ex: Bride ronde Ø100mm avec 6 trous de 8mm)..."></textarea>
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="harnessProvider">IA Web Cible</label>
-          <select id="harnessProvider" class="select-ctrl">
-            <option value="chatgpt">ChatGPT (chatgpt.com)</option>
-            <option value="gemini">Google Gemini (gemini.google.com)</option>
-            <option value="claude">Claude (claude.ai)</option>
-          </select>
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="harnessModelSelect">Modèle IA</label>
-          <select id="harnessModelSelect" class="select-ctrl"></select>
-        </div>
-        <button type="button" id="btnHarnessAuto" class="btn-primary" style="margin-bottom: 8px;">
-          🤖 Lancer Web Harness Autonome
-        </button>
-        <span class="helper-text" style="display:block; margin-bottom: 8px;">
-          Ouvre le navigateur, envoie le prompt à l'IA, récupère le code Python et génère la pièce automatiquement.
-        </span>
-        <details style="margin-top: 6px;">
-          <summary style="cursor:pointer; font-size:0.78rem; color:#8b949e; margin-bottom:8px;">📋 Mode manuel
-            (copier-coller)</summary>
-          <button type="button" id="btnHarnessOpen" class="btn-secondary" style="margin-bottom: 10px;">
-            🚀 Copier le prompt &amp; Ouvrir l'IA
-          </button>
-          <div class="field-group">
-            <label class="field-label" for="harnessResponseInput">Réponse / Code Python reçu</label>
-            <textarea id="harnessResponseInput" class="textarea-prompt" style="min-height: 80px;"
-              placeholder="Collez ici la réponse de ChatGPT, Gemini ou Claude (bloc ```python...``` ou texte complet)..."></textarea>
-          </div>
-          <button type="button" id="btnHarnessImport" class="btn-secondary">
-            📥 Extraire &amp; Générer la pièce 3D
-          </button>
-        </details>
-        <div id="harnessStatus" class="helper-text" style="margin-top: 6px;"></div>
-      </div>
+      <!-- Full Sidebar Content -->
+      <div class="sidebar-full">
 
-      <!-- Section: Industrial CAD Exports -->
-      <div class="section-card">
-        <div class="section-header">
-          <span>📥 Téléchargement & Exports CAO</span>
+      <!-- Section 1: CATIA Reference Planes & Quick Sketch Access -->
+      <details id="secPlanes" class="section-card sidebar-accordion" open>
+        <summary class="section-header sidebar-summary">
+          <span>📐 Plans de Référence CATIA</span>
+          <span class="chevron">▾</span>
+        </summary>
+        <div class="catia-planes-list">
+          <button type="button" class="plane-tree-btn" data-plane="XY" title="Activer l'esquisse sur le Plan XY (Z=0)">
+            <span class="plane-dot plane-xy"></span> Plan XY <small>(Z=0)</small>
+          </button>
+          <button type="button" class="plane-tree-btn" data-plane="YZ" title="Activer l'esquisse sur le Plan YZ (X=0)">
+            <span class="plane-dot plane-yz"></span> Plan YZ <small>(X=0)</small>
+          </button>
+          <button type="button" class="plane-tree-btn" data-plane="XZ" title="Activer l'esquisse sur le Plan ZX (Y=0)">
+            <span class="plane-dot plane-xz"></span> Plan ZX <small>(Y=0)</small>
+          </button>
         </div>
-        <div id="brepStatusBadge" class="helper-text" style="margin-bottom: 8px; color: #3fb950;">
+      </details>
+
+      <!-- Section 2: Quick Presets -->
+      <details id="secPresets" class="section-card sidebar-accordion" open>
+        <summary class="section-header sidebar-summary">
+          <span>⚡ Exemples Prédéfinis</span>
+          <span class="chevron">▾</span>
+        </summary>
+        <div class="preset-inline-row">
+          <select id="presetSelect" class="select-ctrl" style="flex:1;"></select>
+          <button type="button" id="btnLoadPreset" class="btn-secondary" style="white-space:nowrap;">
+            ⚡ Charger
+          </button>
+        </div>
+      </details>
+
+      <!-- Section 3: Industrial CAD Exports -->
+      <details id="secExports" class="section-card sidebar-accordion" open>
+        <summary class="section-header sidebar-summary">
+          <span>📥 Téléchargement &amp; Exports CAO</span>
+          <span class="chevron">▾</span>
+        </summary>
+        <div id="brepStatusBadge" class="helper-text" style="margin-bottom: 6px; color: #3fb950;">
           ⏳ En attente de compilation B-Rep…
         </div>
         <div class="btn-download-group">
-          <a id="btnDownloadStep" class="btn-download" href="/api/download/step" download="piece.step" title="STEP AP214 B-Rep unifié — directement modifiable sur CATIA et SolidWorks">
+          <a id="btnDownloadStep" class="btn-download" href="/api/download/step" download="piece.step"
+            title="STEP AP214 B-Rep unifié — directement modifiable sur CATIA et SolidWorks">
             💾 STEP AP214
           </a>
           <a id="btnDownloadStl" class="btn-download" href="/api/download/stl" download="piece.stl">
             🖨️ STL (3D)
           </a>
-          <a id="btnDownloadIges" class="btn-download" href="/api/download/iges" download="piece.igs" title="IGES B-Rep compatible CATIA V5 / SolidWorks">
+          <a id="btnDownloadIges" class="btn-download" href="/api/download/iges" download="piece.igs"
+            title="IGES B-Rep compatible CATIA V5 / SolidWorks">
             📐 IGES (.igs)
           </a>
-          <a id="btnDownloadDxf" class="btn-download" href="/api/download/dxf" download="piece.dxf" title="Profil d'esquisse 2D DXF pour CATIA / SolidWorks Sketcher">
+          <a id="btnDownloadDxf" class="btn-download" href="/api/download/dxf" download="piece.dxf"
+            title="Profil d'esquisse 2D DXF pour CATIA / SolidWorks Sketcher">
             ✏️ DXF (2D)
           </a>
-          <a id="btnDownloadSwMacro" class="btn-download" href="/api/download/solidworks-macro" download="import_solidworks_featureworks.bas" title="Macro SolidWorks VBA : importe le STEP et lance FeatureWorks">
+          <a id="btnDownloadSwMacro" class="btn-download" href="/api/download/solidworks-macro"
+            download="import_solidworks_featureworks.bas"
+            title="Macro SolidWorks VBA : importe le STEP et lance FeatureWorks">
             🧩 Macro SolidWorks
           </a>
-          <a id="btnDownloadCatiaMacro" class="btn-download" href="/api/download/catia-macro" download="import_catia_partdesign.catvbs" title="Macro CATIA V5 : ouvre le STEP en PartBody éditable">
+          <a id="btnDownloadCatiaMacro" class="btn-download" href="/api/download/catia-macro"
+            download="import_catia_partdesign.catvbs"
+            title="Macro CATIA V5 : ouvre le STEP en PartBody éditable">
             ⚙️ Macro CATIA V5
           </a>
         </div>
         <span class="helper-text">
-          STEP AP214 B-Rep unifié (faces fusionnées, solide fermé) : modifiable dans <b>CATIA V5/V6</b> (Part Design) et <b>SolidWorks</b> (FeatureWorks / Édition directe).
+          Modifiable directement dans <b>CATIA V5/V6</b> et <b>SolidWorks</b>.
         </span>
+      </details>
+
+      <!-- Section 4: Collapsed Optional API Settings -->
+      <div class="section-card" style="padding: 0.7rem;">
+        <details id="apiOptionsAccordion" class="compact-accordion" style="border:none; padding:0; background:transparent;">
+          <summary>
+            <span>🔑 Options API Gemini (Optionnel)</span>
+            <span id="apiSummaryTag" class="accordion-tag">Mode Démo</span>
+          </summary>
+          <div class="accordion-body" style="margin-top:8px;">
+            <div class="field-group">
+              <label class="field-label" for="apiKeyInput">Clé API Google Gemini</label>
+              <input type="password" id="apiKeyInput" class="input-text" placeholder="AIzaSy...">
+              <span class="helper-text">
+                Clé gratuite sur <a href="https://aistudio.google.com/" target="_blank">Google AI Studio</a>.
+              </span>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="modelSelect">Modèle API Gemini</label>
+              <select id="modelSelect" class="select-ctrl">
+                <option value="auto">Auto (Dernier modèle disponible — Recommandé)</option>
+                <option value="gemini-4-neon">Gemini 4 Neon (Ultra-rapide &amp; précis)</option>
+                <option value="gemini-4-carbon">Gemini 4 Carbon (Raisonnement avancé)</option>
+                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Code &amp; CAO)</option>
+                <option value="gemini-4-argon">Gemini 4 Argon (Équilibré)</option>
+                <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
+                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+                <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro (Preview)</option>
+                <option value="gemini-3-flash-preview">Gemini 3 Flash (Preview)</option>
+                <option value="gemini-flash-latest">Gemini Flash (Latest alias)</option>
+                <option value="gemini-pro-latest">Gemini Pro (Latest alias)</option>
+                <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+              </select>
+            </div>
+          </div>
+        </details>
       </div>
 
+      </div><!-- /.sidebar-full -->
     </aside>
 
     <!-- ── Right Main Area ── -->
     <section class="main-view">
+
+      <!-- Spacious Full-Width Prompt Studio Bar -->
+      <div class="prompt-studio-card">
+        <div class="prompt-studio-top">
+          <div class="prompt-studio-title">
+            <span>📝 Prompt CAO — Décrivez votre pièce mécanique</span>
+            <span class="helper-text">Dimensions en mm, perçages, bossages, poches, chanfreins, congés…</span>
+          </div>
+          <div class="prompt-studio-controls">
+            <select id="harnessProvider" class="select-ctrl" style="width: auto; min-width: 145px;" title="IA Web cible">
+              <option value="chatgpt">ChatGPT (Web)</option>
+              <option value="gemini">Google Gemini (Web)</option>
+              <option value="claude">Claude (Web)</option>
+            </select>
+            <select id="harnessModelSelect" class="select-ctrl" style="width: auto; min-width: 195px;" title="Modèle IA"></select>
+          </div>
+        </div>
+        <div class="prompt-studio-body">
+          <textarea id="promptInput" class="textarea-prompt prompt-studio-textarea"
+            placeholder="Ex: Une bride circulaire Ø120mm épaisseur 14mm avec un moyeu central Ø50mm hauteur 20mm, un alésage Ø25mm, 6 trous Ø10mm sur un cercle de rayon 45mm et un chanfrein de 1.5mm..."></textarea>
+          <div class="prompt-studio-actions">
+            <button type="button" id="btnHarnessAuto" class="btn-primary">
+              🤖 Générer via Web Harness Autonome
+            </button>
+            <button type="button" id="btnGenerate" class="btn-secondary" title="Générer directement avec la clé API Gemini ou le Mode Démo">
+              ⚙️ API Gemini / Démo
+            </button>
+            <details class="compact-accordion" style="min-width: 190px;">
+              <summary>📋 Mode manuel</summary>
+              <div class="accordion-body" style="margin-top:6px;">
+                <button type="button" id="btnHarnessOpen" class="btn-secondary">
+                  🚀 Copier &amp; Ouvrir l'IA
+                </button>
+                <textarea id="harnessResponseInput" class="textarea-prompt" style="min-height: 60px;"
+                  placeholder="Collez la réponse / code Python ici…"></textarea>
+                <button type="button" id="btnHarnessImport" class="btn-secondary">
+                  📥 Extraire &amp; Générer
+                </button>
+              </div>
+            </details>
+          </div>
+        </div>
+        <div id="harnessStatus" class="helper-text" style="margin-top: 2px;"></div>
+      </div>
+
+      <!-- Live Prompt-to-3D Evolution Pipeline Tracker -->
+      <div class="pipeline-tracker" id="pipelineTracker">
+        <div class="pipeline-header">
+          <div class="pipeline-steps">
+            <div class="pipeline-step" data-stage="1">
+              <span class="step-dot">1</span>
+              <span class="step-lbl">📝 Prompt</span>
+            </div>
+            <div class="pipeline-connector"></div>
+            <div class="pipeline-step" data-stage="2">
+              <span class="step-dot">2</span>
+              <span class="step-lbl">🤖 Envoi IA</span>
+            </div>
+            <div class="pipeline-connector"></div>
+            <div class="pipeline-step" data-stage="3">
+              <span class="step-dot">3</span>
+              <span class="step-lbl">🐍 Code Python</span>
+            </div>
+            <div class="pipeline-connector"></div>
+            <div class="pipeline-step" data-stage="4">
+              <span class="step-dot">4</span>
+              <span class="step-lbl">⚙️ B-Rep</span>
+            </div>
+            <div class="pipeline-connector"></div>
+            <div class="pipeline-step" data-stage="5">
+              <span class="step-dot">5</span>
+              <span class="step-lbl">🧊 Pièce 3D</span>
+            </div>
+          </div>
+          <button type="button" id="btnTogglePipelineDetails" class="tool-btn">
+            👁️ Détails &amp; Journal
+          </button>
+        </div>
+        <div class="pipeline-status-row">
+          <span id="pipelineMessage" class="pipeline-msg">Prêt — saisissez votre prompt ou chargez un exemple.</span>
+          <span id="pipelineMeta" class="pipeline-meta"></span>
+        </div>
+        <div id="pipelineDetails" class="pipeline-details">
+          <div class="pipeline-detail-col">
+            <div class="pipeline-detail-title">📝 Prompt transmis / Description active</div>
+            <pre id="pipelinePromptPreview" class="pipeline-pre">—</pre>
+          </div>
+          <div class="pipeline-detail-col">
+            <div class="pipeline-detail-title">📜 Journal d'évolution temps réel</div>
+            <ul id="pipelineLog" class="pipeline-log"></ul>
+          </div>
+        </div>
+      </div>
 
       <!-- 3D WebGL Viewport Container -->
       <div class="viewer-wrapper">
@@ -217,11 +312,15 @@
           <button type="button" class="tool-btn active" id="btnEdges" title="Arêtes de découpe">Arêtes</button>
           <button type="button" class="tool-btn" id="btnBox" title="Boîte englobante">Boîte</button>
           <button type="button" class="tool-btn active" id="btnGrid" title="Grille de référence">Grille</button>
+          <button type="button" class="tool-btn active" id="btnRefPlanes" title="Afficher/Masquer les plans de référence CATIA (XY, YZ, ZX) et le repère XYZ">📐 Plans XYZ</button>
+          <button type="button" class="tool-btn active" id="btnCatiaTree" title="Afficher/Masquer l'arbre de spécifications CATIA">🌳 Arbre</button>
           <button type="button" class="tool-btn" id="btnRotate" title="Rotation continue">🔄 Auto</button>
 
           <div class="tool-sep"></div>
 
-          <!-- Interactive CAD Inspection -->
+          <!-- Interactive CAD Sketch & Inspection -->
+          <button type="button" class="tool-btn" id="btnSketchMode"
+            title="Activer l'Esquisse CATIA sur un plan XY / YZ / ZX pour dessiner et extruder en 3D">✏️ Esquisse</button>
           <button type="button" class="tool-btn" id="btnPickPoint"
             title="Cliquer sur la pièce 3D pour placer une poche, un perçage ou un chanfrein">🎯 Cibler</button>
           <button type="button" class="tool-btn" id="btnMeasure"
@@ -240,6 +339,9 @@
 
         <!-- 3D Canvas -->
         <div id="viewport-container"></div>
+
+        <!-- Authentic CATIA V5 Specification Tree Overlay (Top-Left of 3D Viewport) -->
+        <div id="catiaSpecTree" class="catia-spec-tree" aria-label="Arbre de spécifications CATIA"></div>
 
         <!-- Bottom HUD -->
         <div class="hud-bottom-left">
@@ -262,10 +364,13 @@
 
       </div>
 
-      <!-- Lower Panels (Metrology, CATIA/SolidWorks CAD Tools & Live Code Editor) -->
+      <!-- Lower Panels (Metrology, CATIA Sketcher, CATIA/SolidWorks CAD Tools & Live Code Editor) -->
       <div class="lower-tabs">
         <button type="button" class="tab-btn active" data-target="pane-metrology">
           📊 Propriétés & Métrologie B-Rep
+        </button>
+        <button type="button" class="tab-btn" data-target="pane-sketch">
+          ✏️ Esquisse &amp; Contraintes CATIA
         </button>
         <button type="button" class="tab-btn" data-target="pane-cad-tools">
           🛠️ Outils CAO (CATIA / SolidWorks)
@@ -317,6 +422,117 @@
             <span class="prop-card-title">Masse Titane (4.50 g/cm³)</span>
             <span class="prop-card-value" id="massTitanium">—</span>
             <span class="prop-card-sub">Alliage Ti-6Al-4V</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: CATIA Sketcher & Geometric/Plane Constraints -->
+      <div class="tab-pane" id="pane-sketch">
+        <div class="sketch-studio-grid">
+          <div class="sketch-col">
+            <div class="sketch-block-title">1. Plan Support &amp; Repère CATIA</div>
+            <div class="sketch-plane-btns">
+              <button type="button" class="cad-op-btn active" data-sk-plane="XY">🟦 Plan XY (Z)</button>
+              <button type="button" class="cad-op-btn" data-sk-plane="YZ">🟩 Plan YZ (X)</button>
+              <button type="button" class="cad-op-btn" data-sk-plane="XZ">🟥 Plan ZX (Y)</button>
+              <button type="button" class="cad-op-btn" data-sk-plane="FACE">🎯 Face 3D cliquée</button>
+            </div>
+            <div class="sketch-row-inline">
+              <div class="cad-param-field" style="flex:1;">
+                <label for="skOffset">Décalage plan (Offset mm)</label>
+                <input type="number" id="skOffset" class="input-text" value="0" step="1">
+              </div>
+              <div class="cad-param-field" style="flex:1;">
+                <label for="skSnap">Aimantation grille (Snap)</label>
+                <select id="skSnap" class="select-ctrl">
+                  <option value="1">1 mm (Précis)</option>
+                  <option value="5" selected>5 mm (Standard)</option>
+                  <option value="10">10 mm</option>
+                  <option value="0">Libre (0 mm)</option>
+                </select>
+              </div>
+              <button type="button" id="btnSkNormalView" class="btn-secondary" style="align-self:flex-end;" title="Aligner la caméra perpendiculairement au plan d'esquisse">
+                👁️ Vue Normale
+              </button>
+            </div>
+
+            <div class="sketch-block-title" style="margin-top:8px;">2. Tracé 2D (Dessiner en 3D ou saisir les cotes)</div>
+            <div class="sketch-plane-btns">
+              <button type="button" class="cad-op-btn active" data-sk-shape="rect">▭ Rectangle</button>
+              <button type="button" class="cad-op-btn" data-sk-shape="circle">⭕ Cercle</button>
+              <button type="button" class="cad-op-btn" data-sk-shape="slot">〰️ Rainure</button>
+              <button type="button" class="cad-op-btn" data-sk-shape="polygon">⬡ Contour libre</button>
+              <button type="button" id="btnSkDraw3d" class="tool-btn" style="margin-left:auto;">✏️ Dessiner sur le plan 3D</button>
+              <button type="button" id="btnSkReset" class="tool-btn">🧹 Vider tracé</button>
+            </div>
+            <div id="skDrawHint" class="helper-text">
+              Activez « Dessiner sur le plan 3D » pour cliquer directement sur le plan dans la vue 3D, ou ajustez les contraintes ci-contre.
+            </div>
+          </div>
+
+          <div class="sketch-col">
+            <div class="sketch-block-title">3. Contraintes Géométriques &amp; Dimensionnelles</div>
+            <div class="sketch-constraints-checks">
+              <label class="cad-pick-toggle"><input type="checkbox" id="skConcOrigin"> Coïncidence Origine (0,0)</label>
+              <label class="cad-pick-toggle"><input type="checkbox" id="skLockU0"> Contrainte Axe U=0</label>
+              <label class="cad-pick-toggle"><input type="checkbox" id="skLockV0"> Contrainte Axe V=0</label>
+            </div>
+            <div class="cad-params-grid" style="margin-top:6px;">
+              <div class="cad-param-field">
+                <label for="skU">Position U (mm)</label>
+                <input type="number" id="skU" class="input-text" value="0" step="1">
+              </div>
+              <div class="cad-param-field">
+                <label for="skV">Position V (mm)</label>
+                <input type="number" id="skV" class="input-text" value="0" step="1">
+              </div>
+              <div class="cad-param-field" id="skFieldWidth">
+                <label for="skWidth">Largeur / Long. (mm)</label>
+                <input type="number" id="skWidth" class="input-text" value="40" min="0.5" step="1">
+              </div>
+              <div class="cad-param-field" id="skFieldHeight">
+                <label for="skHeight">Hauteur (mm)</label>
+                <input type="number" id="skHeight" class="input-text" value="30" min="0.5" step="1">
+              </div>
+              <div class="cad-param-field" id="skFieldDia" style="display:none;">
+                <label for="skDiameter">Diamètre Ø (mm)</label>
+                <input type="number" id="skDiameter" class="input-text" value="30" min="0.5" step="1">
+              </div>
+              <div class="cad-param-field">
+                <label for="skAngle">Angle (°)</label>
+                <input type="number" id="skAngle" class="input-text" value="0" step="5">
+              </div>
+            </div>
+
+            <div class="sketch-block-title" style="margin-top:8px;">4. Opération 3D Part Design</div>
+            <div class="sketch-row-inline">
+              <div class="cad-param-field" style="flex:1.2;">
+                <label for="skMode">Type d'opération</label>
+                <select id="skMode" class="select-ctrl">
+                  <option value="pad">➕ Extrusion / Bossage (Pad)</option>
+                  <option value="pocket">➖ Poche / Découpe (Pocket)</option>
+                  <option value="new">🆕 Nouvelle pièce de base</option>
+                </select>
+              </div>
+              <div class="cad-param-field" style="flex:1;">
+                <label for="skDirection">Direction</label>
+                <select id="skDirection" class="select-ctrl">
+                  <option value="positive">Normale (+)</option>
+                  <option value="negative">Inversée (-)</option>
+                  <option value="symmetric">Symétrique (2 côtés)</option>
+                </select>
+              </div>
+              <div class="cad-param-field" style="flex:0.8;">
+                <label for="skDepth">Profondeur (mm)</label>
+                <input type="number" id="skDepth" class="input-text" value="15" min="0.2" step="1">
+              </div>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; margin-top:8px;">
+              <button type="button" id="btnSkApply" class="btn-primary" style="width:auto; padding:8px 18px;">
+                ✅ Valider l'esquisse &amp; Générer 3D
+              </button>
+              <span id="skFeedback" class="helper-text"></span>
+            </div>
           </div>
         </div>
       </div>
@@ -390,7 +606,7 @@
 
   </main>
 
-  <script type="module" src="js/app.js?v=5"></script>
+  <script type="module" src="js/app.js?v=10"></script></script>
 </body>
 
 </html>

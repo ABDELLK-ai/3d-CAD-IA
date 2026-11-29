@@ -23,6 +23,7 @@ export class CADViewer {
     this.maxDim = 100;
     this.materials = {};
     this.currentMaterialKey = 'cad_blue';
+    this.theme = 'dark';
 
     // Interactive 3D picking, measurement & section clipping
     this.stlCenterOffset = new THREE.Vector3(0, 0, 0);
@@ -36,8 +37,32 @@ export class CADViewer {
     this.onMeasureCallback = null;
     this.onMeasureStepCallback = null;
     this.onMissCallback = null;
+    this.onSketchDrawCallback = null;
     this.clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 10000);
     this.clippingEnabled = false;
+
+    // CATIA Reference Planes, Axis Triad & 3D Sketcher
+    this.cadRoot = new THREE.Group();
+    this.cadRoot.rotation.x = -Math.PI / 2;
+    this.planesGroup = new THREE.Group();
+    this.sketchGroup = new THREE.Group();
+    this.refPlanesVisible = true;
+    this.sketchCfg = {
+      active: false,
+      plane: 'XY',
+      offset: 0,
+      shape: 'rect',
+      u: 0,
+      v: 0,
+      width: 40,
+      height: 30,
+      diameter: 30,
+      angle: 0,
+      points: [],
+      snap: 1,
+      constraints: {},
+    };
+    this._sketchClicks = [];
 
     this.init();
   }
@@ -67,6 +92,10 @@ export class CADViewer {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene.add(this.measureGroup);
+    this.cadRoot.add(this.planesGroup);
+    this.cadRoot.add(this.sketchGroup);
+    this.scene.add(this.cadRoot);
+    this._rebuildRefPlanes();
     this._bindPointerEvents();
 
     // 4. Controls
@@ -225,9 +254,17 @@ export class CADViewer {
 
       // Ground grid positioned underneath
       const gridY = -dz / 2 - (this.maxDim * 0.005);
-      this.grid = new THREE.GridHelper(this.maxDim * 2.5, 24, 0x30363d, 0x161b22);
+      const gridColors = this.theme === 'light' ? [0x94a3b8, 0xcbd5e1] : [0x30363d, 0x161b22];
+      this.grid = new THREE.GridHelper(this.maxDim * 2.5, 24, gridColors[0], gridColors[1]);
       this.grid.position.y = gridY;
       this.scene.add(this.grid);
+
+      // Align cadRoot to true CadQuery (0,0,0) origin & rebuild reference planes
+      this.cadRoot.position.copy(
+        this.stlCenterOffset.clone().negate().applyEuler(new THREE.Euler(-Math.PI / 2, 0, 0))
+      );
+      this._rebuildRefPlanes();
+      this._renderSketchPreview();
 
       // Clear previous pick/measure markers
       this.clearMarkers();
@@ -276,6 +313,20 @@ export class CADViewer {
     if (this.materials[key] && this.mesh) {
       this.currentMaterialKey = key;
       this.mesh.material = this.materials[key];
+    }
+  }
+
+  setTheme(theme) {
+    this.theme = theme === 'light' ? 'light' : 'dark';
+    if (this.grid) {
+      const wasVisible = this.grid.visible;
+      const posY = this.grid.position.y;
+      this.scene.remove(this.grid);
+      const colors = this.theme === 'light' ? [0x94a3b8, 0xcbd5e1] : [0x30363d, 0x161b22];
+      this.grid = new THREE.GridHelper(this.maxDim * 2.5, 24, colors[0], colors[1]);
+      this.grid.position.y = posY;
+      this.grid.visible = wasVisible;
+      this.scene.add(this.grid);
     }
   }
 
@@ -366,7 +417,7 @@ export class CADViewer {
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
     });
     dom.addEventListener('pointerup', (e) => {
-      if (this.pointerMode === 'orbit' || !this.mesh) return;
+      if (this.pointerMode === 'orbit') return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       const distMoved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
       if (distMoved > 15) return; // Ignore orbit drags
@@ -377,6 +428,14 @@ export class CADViewer {
         -((e.clientY - rect.top) / rect.height) * 2 + 1
       );
       this.raycaster.setFromCamera(ndc, this.camera);
+
+      // Sketch mode: intersect active CATIA plane (XY / YZ / XZ + offset)
+      if (this.pointerMode === 'sketch') {
+        this._handleSketchClick();
+        return;
+      }
+
+      if (!this.mesh) return;
       const hits = this.raycaster.intersectObject(this.mesh, false);
       if (!hits.length) {
         if (this.onMissCallback) this.onMissCallback(this.pointerMode);
@@ -464,6 +523,252 @@ export class CADViewer {
         }
       }
     });
+  }
+
+  // ── CATIA Reference Planes (XY / YZ / XZ), XYZ Triad & 3D Sketcher ────────
+  toggleRefPlanes(forceState) {
+    this.refPlanesVisible = forceState !== undefined ? Boolean(forceState) : !this.refPlanesVisible;
+    this.planesGroup.visible = this.refPlanesVisible;
+    return this.refPlanesVisible;
+  }
+
+  setNormalView(plane = 'XY', offset = 0) {
+    this.controls.autoRotate = false;
+    const d = this.maxDim * 2.1;
+    const p = (plane || 'XY').toUpperCase();
+    // Remember Three.js Y = CadQuery Z, Three.js Z = -CadQuery Y
+    if (p === 'YZ') {
+      this.camera.position.set(d * 1.45, 0, 0);
+    } else if (p === 'XZ' || p === 'ZX') {
+      this.camera.position.set(0, 0, -d * 1.45);
+    } else {
+      this.camera.position.set(0, d * 1.45, 0.001);
+    }
+    this.controls.target.set(0, 0, 0);
+    this.controls.update();
+  }
+
+  setSketchConfig(cfg) {
+    this.sketchCfg = { ...this.sketchCfg, ...(cfg || {}) };
+    if (!this.sketchCfg.active) {
+      this._sketchClicks = [];
+    }
+    this._rebuildRefPlanes();
+    this._renderSketchPreview();
+  }
+
+  resetSketchDrawing() {
+    this._sketchClicks = [];
+    if (this.sketchCfg.shape === 'polygon') {
+      this.sketchCfg.points = [];
+    }
+    this._renderSketchPreview();
+  }
+
+  _rebuildRefPlanes() {
+    this._clearGroup(this.planesGroup);
+    const size = Math.max(this.maxDim * 1.35, 80);
+
+    // 1. RGB XYZ Axis Triad at CadQuery origin (X=Red, Y=Green, Z=Blue)
+    const triad = new THREE.AxesHelper(size * 0.55);
+    this.planesGroup.add(triad);
+
+    // 2. Three CATIA Reference Planes (XY=Blue, YZ=Green, XZ=Red)
+    const activePlane = this.sketchCfg.active ? (this.sketchCfg.plane || 'XY').toUpperCase() : null;
+    const activeOffset = Number(this.sketchCfg.offset || 0);
+
+    const defs = [
+      { id: 'XY', color: 0x388bfd, rot: [0, 0, 0], pos: [0, 0, activePlane === 'XY' ? activeOffset : 0] },
+      { id: 'YZ', color: 0x3fb950, rot: [0, Math.PI / 2, 0], pos: [activePlane === 'YZ' ? activeOffset : 0, 0, 0] },
+      { id: 'XZ', color: 0xf85149, rot: [Math.PI / 2, 0, 0], pos: [0, activePlane === 'XZ' || activePlane === 'ZX' ? activeOffset : 0, 0] },
+    ];
+
+    for (const d of defs) {
+      const isAct = activePlane === d.id || (activePlane === 'ZX' && d.id === 'XZ');
+      const planeGeo = new THREE.PlaneGeometry(size, size);
+      const planeMat = new THREE.MeshBasicMaterial({
+        color: isAct ? 0x00e5ff : d.color,
+        transparent: true,
+        opacity: isAct ? 0.14 : 0.045,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(planeGeo, planeMat);
+      mesh.rotation.set(d.rot[0], d.rot[1], d.rot[2]);
+      mesh.position.set(d.pos[0], d.pos[1], d.pos[2]);
+
+      const edges = new THREE.EdgesGeometry(planeGeo);
+      const lineMat = new THREE.LineBasicMaterial({
+        color: isAct ? 0x00e5ff : d.color,
+        transparent: true,
+        opacity: isAct ? 0.95 : 0.45,
+      });
+      mesh.add(new THREE.LineSegments(edges, lineMat));
+      this.planesGroup.add(mesh);
+    }
+
+    this.planesGroup.visible = this.refPlanesVisible || Boolean(this.sketchCfg.active);
+  }
+
+  _snapVal(val) {
+    const step = Number(this.sketchCfg.snap || 0);
+    if (!step || step <= 0) return Number(val.toFixed(2));
+    return Number((Math.round(val / step) * step).toFixed(2));
+  }
+
+  _uvToCad(u, v) {
+    const p = (this.sketchCfg.plane || 'XY').toUpperCase();
+    const off = Number(this.sketchCfg.offset || 0);
+    if (p === 'YZ') return new THREE.Vector3(off, u, v);
+    if (p === 'XZ' || p === 'ZX') return new THREE.Vector3(u, off, v);
+    return new THREE.Vector3(u, v, off);
+  }
+
+  _cadToUv(cadPt) {
+    const p = (this.sketchCfg.plane || 'XY').toUpperCase();
+    if (p === 'YZ') return [cadPt.y, cadPt.z];
+    if (p === 'XZ' || p === 'ZX') return [cadPt.x, cadPt.z];
+    return [cadPt.x, cadPt.y];
+  }
+
+  _handleSketchClick() {
+    const p = (this.sketchCfg.plane || 'XY').toUpperCase();
+    const off = Number(this.sketchCfg.offset || 0);
+
+    // Build mathematical plane in cadRoot local space, then transform to world space
+    let localNormal = new THREE.Vector3(0, 0, 1);
+    let localAnchor = new THREE.Vector3(0, 0, off);
+    if (p === 'YZ') {
+      localNormal = new THREE.Vector3(1, 0, 0);
+      localAnchor = new THREE.Vector3(off, 0, 0);
+    } else if (p === 'XZ' || p === 'ZX') {
+      localNormal = new THREE.Vector3(0, 1, 0);
+      localAnchor = new THREE.Vector3(0, off, 0);
+    }
+
+    this.cadRoot.updateMatrixWorld(true);
+    const worldAnchor = localAnchor.clone().applyMatrix4(this.cadRoot.matrixWorld);
+    const worldNormal = localNormal.clone().transformDirection(this.cadRoot.matrixWorld).normalize();
+    const mathPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(worldNormal, worldAnchor);
+
+    const hitWorld = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(mathPlane, hitWorld)) return;
+    const hitCad = this.cadRoot.worldToLocal(hitWorld.clone());
+    let [u, v] = this._cadToUv(hitCad);
+    u = this._snapVal(u);
+    v = this._snapVal(v);
+
+    const shape = this.sketchCfg.shape || 'rect';
+    if (shape === 'polygon') {
+      const pts = Array.isArray(this.sketchCfg.points) ? [...this.sketchCfg.points] : [];
+      pts.push([u, v]);
+      this.sketchCfg.points = pts;
+      this.sketchCfg.u = 0;
+      this.sketchCfg.v = 0;
+    } else {
+      this._sketchClicks.push([u, v]);
+      if (this._sketchClicks.length === 1) {
+        this.sketchCfg.u = u;
+        this.sketchCfg.v = v;
+      } else {
+        const [u1, v1] = this._sketchClicks[0];
+        const [u2, v2] = this._sketchClicks[1];
+        this._sketchClicks = [];
+        if (shape === 'rect') {
+          this.sketchCfg.u = Number(((u1 + u2) / 2).toFixed(2));
+          this.sketchCfg.v = Number(((v1 + v2) / 2).toFixed(2));
+          this.sketchCfg.width = Math.max(1, Number(Math.abs(u2 - u1).toFixed(2)));
+          this.sketchCfg.height = Math.max(1, Number(Math.abs(v2 - v1).toFixed(2)));
+        } else if (shape === 'circle') {
+          const r = Math.max(1, Math.hypot(u2 - u1, v2 - v1));
+          this.sketchCfg.u = u1;
+          this.sketchCfg.v = v1;
+          this.sketchCfg.diameter = Number((r * 2).toFixed(2));
+        } else if (shape === 'slot') {
+          this.sketchCfg.u = Number(((u1 + u2) / 2).toFixed(2));
+          this.sketchCfg.v = Number(((v1 + v2) / 2).toFixed(2));
+          this.sketchCfg.width = Math.max(4, Number(Math.hypot(u2 - u1, v2 - v1).toFixed(2)));
+          this.sketchCfg.angle = Number(((Math.atan2(v2 - v1, u2 - u1) * 180) / Math.PI).toFixed(1));
+        }
+      }
+    }
+
+    this._renderSketchPreview();
+    if (this.onSketchDrawCallback) {
+      this.onSketchDrawCallback({ ...this.sketchCfg, pendingClicks: this._sketchClicks.length });
+    }
+  }
+
+  _renderSketchPreview() {
+    this._clearGroup(this.sketchGroup);
+    if (!this.sketchCfg.active) return;
+
+    const c = this.sketchCfg.constraints || {};
+    let u = Number(this.sketchCfg.u || 0);
+    let v = Number(this.sketchCfg.v || 0);
+    if (c.concentric_origin) {
+      u = 0;
+      v = 0;
+    } else {
+      if (c.lock_u0) u = 0;
+      if (c.lock_v0) v = 0;
+    }
+
+    const angleRad = ((Number(this.sketchCfg.angle || 0)) * Math.PI) / 180;
+    const rot = (du, dv) => [
+      u + du * Math.cos(angleRad) - dv * Math.sin(angleRad),
+      v + du * Math.sin(angleRad) + dv * Math.cos(angleRad),
+    ];
+
+    const shape = this.sketchCfg.shape || 'rect';
+    let uvPts = [];
+
+    if (shape === 'circle') {
+      const r = Math.max(0.5, Number(this.sketchCfg.diameter || 30) / 2);
+      for (let i = 0; i <= 48; i++) {
+        const a = (i / 48) * Math.PI * 2;
+        uvPts.push([u + r * Math.cos(a), v + r * Math.sin(a)]);
+      }
+    } else if (shape === 'polygon') {
+      const pts = Array.isArray(this.sketchCfg.points) ? this.sketchCfg.points : [];
+      if (pts.length >= 1) {
+        uvPts = pts.map(([pu, pv]) => rot(pu - u, pv - v));
+        if (pts.length >= 3) uvPts.push(uvPts[0]);
+      }
+    } else {
+      const hw = Math.max(0.5, Number(this.sketchCfg.width || 40) / 2);
+      const hh = Math.max(0.5, Number(this.sketchCfg.height || 30) / 2);
+      uvPts = [rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh), rot(-hw, -hh)];
+    }
+
+    if (uvPts.length >= 2) {
+      const pts3 = uvPts.map(([pu, pv]) => this._uvToCad(pu, pv));
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(pts3);
+      const lineMat = new THREE.LineBasicMaterial({ color: 0x00ff88, depthTest: false });
+      const line = new THREE.Line(lineGeo, lineMat);
+      line.renderOrder = 1000;
+      this.sketchGroup.add(line);
+    }
+
+    // Center marker / pending click markers
+    const rDot = Math.max(this.maxDim * 0.015, 0.9);
+    const centerDot = new THREE.Mesh(
+      new THREE.SphereGeometry(rDot, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xffd700, depthTest: false })
+    );
+    centerDot.renderOrder = 1001;
+    centerDot.position.copy(this._uvToCad(u, v));
+    this.sketchGroup.add(centerDot);
+
+    for (const [cu, cv] of this._sketchClicks) {
+      const ptDot = new THREE.Mesh(
+        new THREE.SphereGeometry(rDot, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0x00e5ff, depthTest: false })
+      );
+      ptDot.renderOrder = 1001;
+      ptDot.position.copy(this._uvToCad(cu, cv));
+      this.sketchGroup.add(ptDot);
+    }
   }
 }
 

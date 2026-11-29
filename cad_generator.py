@@ -25,6 +25,9 @@ import cadquery as cq
 
 # ─── System prompt for Gemini ────────────────────────────────────────────────
 SYSTEM_PROMPT = (
+    "IMPORTANT: OUTPUT PURE PYTHON SOURCE CODE TEXT ONLY inside ```python ... ```.\n"
+    "DO NOT generate images, renders, binary files, or downloadable attachments, and DO NOT invoke file/image tools. "
+    "This is strictly a Python coding task — our external script will execute the Python text code you write.\n\n"
     "You are an expert mechanical CAD engineer who translates natural-language part descriptions "
     "into clean, robust, runnable CadQuery Python code.\n\n"
     "STRICT RULES:\n"
@@ -37,6 +40,14 @@ SYSTEM_PROMPT = (
     "7. Do NOT call show_object(), exporters.export(), or any display function.\n"
     "8. All top-level code (imports, variable assignments, result =) MUST have ZERO indentation (start at column 0).\n"
     "9. Every non-code line inside the block MUST begin with a '#' comment. NEVER write un-commented English headings like 'Base parameters' or '1. Base plate'.\n\n"
+    "AUTONOMOUS PROMPT EXPANSION & ENGINEERING SPECIFICATION (CRITICAL FOR SHORT / HIGH-LEVEL REQUESTS):\n"
+    "  • Users often provide brief or high-level requests without dimensions or details (e.g., 'génère moi un prototype de fusée', 'drone frame', 'gearbox housing', 'robotic gripper').\n"
+    "  • BEFORE writing geometry, YOU MUST expand the user's request into a complete, detailed mechanical CAD specification (an adapted engineering prompt) and write a concise summary of those inferred specs as `# [SPEC] ...` comments at the top of the Python script.\n"
+    "  • Fill in ALL missing engineering details automatically:\n"
+    "    1. Sub-part decomposition: split prototypes into realistic named sub-components assigned to clear variables (e.g. for a rocket: `nose_cone`, `payload_bay`, `fuselage`, `fins`, `engine_nozzle`, `mounting_collar`) before combining into `result`.\n"
+    "    2. Parametric dimensions & constraints (mm): define all key dimensions, wall thicknesses, clearances, bolt-circle radii, angles, and fillet/chamfer sizes as top-level Python variables so the part is 100% parametric and proportional.\n"
+    "    3. Assembly & manifold alignment: enforce concentricity, coaxial alignment, and solid overlap/face-mounting between sub-parts so `.union()` produces ONE clean, watertight manifold solid (`MANIFOLD_SOLID_BREP`) ready for CATIA / SolidWorks.\n"
+    "    4. Functional mechanical details: add realistic features (flanges, mounting holes, exhaust bores, ribs, chamfers, grooves, aerodynamic tapers) while obeying the CadQuery stability rules below.\n\n"
     "CRITICAL CADQUERY API RULES (AVOID THESE COMMON BUGS):\n"
     "  • NEVER CALL .arc()! CadQuery Workplane has NO .arc() method. To round arm tops or bracket ends, use 3D fillets: .edges('>Z and |Y').fillet(radius) or .edges('|Y').fillet(radius), or combine with cylinders.\n"
     "  • NEVER PASS centerPoint to .workplane()! .workplane() takes NO centerPoint argument. To shift sketch origin, use .center(x, y) after .workplane().\n"
@@ -117,6 +128,66 @@ DISALLOWED_PATTERNS = (
 )
 
 _LAST_USED_MODEL = None
+PIPELINE_STATUS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output", ".pipeline_status.json")
+_PIPELINE_STATUS = {
+    "stage": 0,
+    "status": "idle",
+    "title": "En attente d'une description",
+    "detail": "Saisissez une description ou sélectionnez un exemple pour démarrer.",
+    "prompt_preview": "",
+    "code_lines": 0,
+    "model": "",
+    "error": "",
+    "updated_at": 0.0,
+}
+
+
+def set_pipeline_status(
+    stage: int,
+    title: str,
+    detail: str = "",
+    status: str = "running",
+    prompt_preview: str = None,
+    code_lines: int = None,
+    model: str = None,
+    error: str = "",
+) -> None:
+    """Update live pipeline progress in memory and on disk (for subprocess & API polling)."""
+    import time as _time
+
+    _PIPELINE_STATUS["stage"] = stage
+    _PIPELINE_STATUS["status"] = status
+    _PIPELINE_STATUS["title"] = title
+    _PIPELINE_STATUS["detail"] = detail
+    _PIPELINE_STATUS["error"] = error
+    _PIPELINE_STATUS["updated_at"] = _time.time()
+    if prompt_preview is not None:
+        _PIPELINE_STATUS["prompt_preview"] = prompt_preview
+    if code_lines is not None:
+        _PIPELINE_STATUS["code_lines"] = code_lines
+    if model is not None:
+        _PIPELINE_STATUS["model"] = model
+    try:
+        os.makedirs(os.path.dirname(PIPELINE_STATUS_FILE), exist_ok=True)
+        tmp_path = PIPELINE_STATUS_FILE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(_PIPELINE_STATUS, f, ensure_ascii=False)
+        os.replace(tmp_path, PIPELINE_STATUS_FILE)
+    except Exception:
+        pass
+
+
+def get_pipeline_status() -> dict:
+    """Return latest pipeline status, preferring disk snapshot if newer (from subprocess)."""
+    try:
+        if os.path.exists(PIPELINE_STATUS_FILE):
+            with open(PIPELINE_STATUS_FILE, "r", encoding="utf-8") as f:
+                disk = json.load(f)
+            if disk.get("updated_at", 0) >= _PIPELINE_STATUS.get("updated_at", 0):
+                return disk
+    except Exception:
+        pass
+    return dict(_PIPELINE_STATUS)
 
 # ─── Built-in Preset Examples (Offline Demo Mode) ────────────────────────────
 PRESET_EXAMPLES = {
@@ -581,10 +652,7 @@ def extract_code(raw_text: str) -> str:
     for line in lines:
         stripped = line.strip()
         if not started:
-            if stripped.startswith((
-                "import ", "from ", "cq", "#", "result", "val", "pts",
-                "plate", "box", "cyl", "head", "shank", "bracket", "body", "base", "part", "flange"
-            )):
+            if stripped.startswith(("import ", "from ", "cq", "#")) or re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*\s*=", stripped):
                 started = True
                 cleaned.append(line)
         else:
@@ -638,9 +706,12 @@ def description_to_cadquery_code(
                 "parts": [
                     {
                         "text": (
-                            "Generate CadQuery Python code for the following part description.\n"
-                            "Store the final result in a variable named `result`.\n\n"
-                            f"Description:\n{description}"
+                            "First, expand the user's request into a complete mechanical CAD specification "
+                            "(filling in all missing dimensions in mm, sub-parts, functional constraints, "
+                            "and assembly alignments), document that adapted spec as `# [SPEC]` comments at the top "
+                            "of your script, and generate clean runnable CadQuery Python code.\n"
+                            "Store the final manifold solid in a variable named `result`.\n\n"
+                            f"User Request:\n{description}"
                         )
                     }
                 ],
@@ -1024,6 +1095,13 @@ def generate_part_from_code(code: str, step_output_path: str, stl_output_path: s
     Directly execute CadQuery code, export STEP AP214, IGES, DXF section, and STL files,
     and compute geometric & B-Rep validity properties.
     """
+    code_lines = len([l for l in (code or "").splitlines() if l.strip()])
+    set_pipeline_status(
+        4,
+        "Compilation B-Rep OpenCASCADE",
+        "Validation topologique, unification des faces et export STEP AP214 / STL…",
+        code_lines=code_lines,
+    )
     try:
         result = execute_cadquery_code(code)
         working_code = code
@@ -1035,6 +1113,7 @@ def generate_part_from_code(code: str, step_output_path: str, stl_output_path: s
             working_code = strip_failing_chamfer_fillet(code)
             result = execute_cadquery_code(working_code)
         else:
+            set_pipeline_status(4, "Erreur de compilation B-Rep", str(exc), status="error", error=str(exc))
             raise
 
     export_step(result, step_output_path)
@@ -1046,6 +1125,16 @@ def generate_part_from_code(code: str, step_output_path: str, stl_output_path: s
         pass
     export_dxf_section(result, os.path.join(out_dir, "piece.dxf"))
     props = get_part_properties(result)
+    final_lines = len([l for l in (working_code or "").splitlines() if l.strip()])
+    set_pipeline_status(
+        5,
+        "Pièce 3D prête",
+        f"{props.get('bbox_x', 0)}×{props.get('bbox_y', 0)}×{props.get('bbox_z', 0)} mm · "
+        f"{props.get('faces_count', 0)} faces · {props.get('volume_cm3', 0)} cm³",
+        status="done",
+        code_lines=final_lines,
+        model=_LAST_USED_MODEL or "",
+    )
     return working_code, step_output_path, props
 
 
@@ -1137,22 +1226,46 @@ def generate_part(
     # Check for demo mode / preset match
     is_placeholder_key = not api_key or "your_" in api_key.lower() or api_key.strip() == ""
     preset_name, preset_code = find_matching_preset(description)
+    set_pipeline_status(
+        1,
+        "Préparation du prompt CAO",
+        "Analyse de la description et chargement des règles CadQuery…",
+        status="running",
+        prompt_preview=(description or "").strip(),
+        code_lines=0,
+        model=model_name or "Auto",
+    )
 
     if force_demo or (is_placeholder_key and preset_code):
         if not preset_code:
             preset_name = "Plaque percée"
             preset_code = PRESET_EXAMPLES[preset_name]["code"]
         _LAST_USED_MODEL = f"Mode Démo ({preset_name})"
+        set_pipeline_status(3, "Modèle démo sélectionné", f"Chargement du script '{preset_name}'…", model=_LAST_USED_MODEL)
         return generate_part_from_code(preset_code, step_output_path, stl_output_path)
 
     if is_placeholder_key:
-        raise RuntimeError(
-            "Aucune clé API Gemini valide n'est configurée dans .env ou dans la barre latérale. "
-            "Vous pouvez utiliser le bouton '⚡ Mode Démo' pour tester les pièces prédéfinies sans clé API, "
-            "ou configurer votre clé sur https://aistudio.google.com/."
+        err = (
+            "Aucune clé API Gemini valide n'est configurée dans .env ou dans les Options API. "
+            "Utilisez le Web Harness (sans clé API) ou le Mode Démo."
         )
+        set_pipeline_status(1, "Clé API manquante", err, status="error", error=err)
+        raise RuntimeError(err)
 
+    set_pipeline_status(
+        2,
+        "Appel au moteur IA Gemini",
+        f"Envoi du prompt à {model_name or 'Auto'}…",
+        model=model_name or "Auto",
+    )
     code = description_to_cadquery_code(description, api_key, model_name=model_name)
+    set_pipeline_status(
+        3,
+        "Code CadQuery généré",
+        f"Script Python reçu ({len(code.splitlines())} lignes) — vérification…",
+        code_lines=len(code.splitlines()),
+        model=_LAST_USED_MODEL or (model_name or "Auto"),
+    )
     try:
         return generate_part_from_code(code, step_output_path, stl_output_path)
     except Exception as exc:
@@ -1197,16 +1310,25 @@ HARNESS_PROVIDERS = {
 
 def build_harness_prompt(description: str) -> str:
     """
-    Build a complete, self-contained CadQuery prompt for external AI web chats
-    (ChatGPT, Gemini Web, Claude) so the returned Python code runs directly in 3D CAD Studio.
+    Build a complete, self-contained CadQuery Python coding prompt for external AI web chats
+    (ChatGPT, Gemini Web, Claude) framed strictly as a text-only Python code request
+    so web chats never trigger image/file-generation tools.
     """
     desc = (description or "").strip() or "Une plaque rectangulaire 100x60x15mm avec 4 trous de 8mm aux coins."
     return (
+        "CODING TASK — TEXT-ONLY PYTHON SCRIPT (NO IMAGES, NO FILES, NO TOOLS):\n"
+        "Please write ONLY Python source code in your text reply using the `cadquery` library. "
+        "Do NOT attempt to create or export any image, 3D file, or downloadable attachment — "
+        "I only need the Python script text inside a ```python ... ``` block.\n\n"
         f"{SYSTEM_PROMPT}\n\n"
         "TASK:\n"
-        "Generate CadQuery Python code for the following mechanical part description.\n"
-        "Store the final result in a variable named `result`.\n\n"
-        f"Description:\n{desc}"
+        "1. If the user's request is brief or high-level (e.g. 'prototype de fusée', 'drone', 'engrenage'), "
+        "first deduce a complete adapted CAD specification (dimensions in mm, sub-parts, mechanical constraints, "
+        "functional details) and write it as `# [SPEC]` comments at the top of your Python script.\n"
+        "2. Write ONE complete, runnable `cadquery` Python script inside ```python ... ``` (no file export calls).\n"
+        "3. Store the final solid in a variable named `result`.\n\n"
+        f"Part to model in Python (`cadquery`) — User Request:\n{desc}\n\n"
+        "Remember: reply ONLY with the ```python ... ``` text code block."
     )
 
 
@@ -1253,6 +1375,15 @@ def run_autonomous_web_harness(
     import sys
 
     prompt_text = build_harness_prompt(description)
+    set_pipeline_status(
+        1,
+        "Prompt Web Harness préparé",
+        f"Instructions CAO + description prêtes pour {provider} ({model or 'auto'}).",
+        status="running",
+        prompt_preview=prompt_text,
+        code_lines=0,
+        model=f"{provider} ({model or 'auto'})",
+    )
     harness_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_harness.py")
     payload = json.dumps(
         {
@@ -1261,6 +1392,7 @@ def run_autonomous_web_harness(
             "model": model,
             "timeout_sec": timeout_sec,
             "login_wait_sec": 90,
+            "status_file": PIPELINE_STATUS_FILE,
         },
         ensure_ascii=False,
     )
@@ -1290,6 +1422,7 @@ def run_autonomous_web_harness(
 
     if not res_data or not res_data.get("success"):
         err_msg = (res_data or {}).get("error") or (proc.stderr or "").strip() or f"Code retour {proc.returncode}"
+        set_pipeline_status(2, "Échec Web Harness", err_msg, status="error", error=err_msg)
         raise RuntimeError(err_msg)
 
     raw_response = res_data.get("raw_text", "")
@@ -1582,6 +1715,131 @@ def apply_cad_modification(code: str, operation: str, params: dict) -> str:
         raise ValueError(f"Opération CAO inconnue : {operation}")
 
     return base + "\n" + snippet.lstrip("\n")
+
+
+def apply_catia_sketch(code: str, sketch: dict) -> str:
+    """
+    Build a CATIA-style constrained 2D sketch on a reference plane (XY, YZ, XZ/ZX, or clicked face)
+    with optional plane offset, dimensional/geometric constraints, and extrude/cut (Pad / Pocket / New).
+    """
+    s = sketch or {}
+    mode = str(s.get("mode", "pad")).lower()  # 'new' | 'pad' | 'pocket'
+    if mode not in {"new", "pad", "pocket"}:
+        mode = "pad"
+
+    base = (code or "").strip()
+    if mode != "new" and not base:
+        raise ValueError("Aucun solide de base actif pour Extrusion/Poche (utilisez 'Nouvelle pièce').")
+
+    plane = str(s.get("plane", "XY")).upper()
+    if plane == "ZX":
+        plane = "XZ"
+    if plane not in {"XY", "YZ", "XZ", "FACE"}:
+        plane = "XY"
+
+    offset = _safe_float(s.get("offset", 0.0), 0.0)
+    shape = str(s.get("shape", "rect")).lower()  # 'rect' | 'circle' | 'slot' | 'polygon'
+    depth = _safe_float(s.get("depth", 15.0), 15.0, 0.2)
+    direction = str(s.get("direction", "positive")).lower()  # 'positive' | 'negative' | 'symmetric'
+    angle = _safe_float(s.get("angle", 0.0), 0.0)
+
+    constraints = s.get("constraints") or {}
+    u = _safe_float(s.get("u", 0.0), 0.0)
+    v = _safe_float(s.get("v", 0.0), 0.0)
+    if constraints.get("concentric_origin"):
+        u, v = 0.0, 0.0
+    else:
+        if constraints.get("lock_u0"):
+            u = 0.0
+        if constraints.get("lock_v0"):
+            v = 0.0
+
+    # Support plane setup
+    pt = s.get("point")
+    if plane == "FACE" and isinstance(pt, (list, tuple)) and len(pt) == 3:
+        px, py, pz = round(float(pt[0]), 3), round(float(pt[1]), 3), round(float(pt[2]), 3)
+        plane_setup = (
+            f"_sk_base = result.faces(cq.NearestToPointSelector(({px}, {py}, {pz}))).workplane(offset={offset})\n"
+            f"_sk_wp = cq.Workplane(_sk_base.plane)\n"
+        )
+        plane_label = f"Face({px}, {py}, {pz}) + {offset}mm"
+    else:
+        if plane == "FACE":
+            plane = "XY"
+        origin_map = {
+            "XY": f"(0, 0, {offset})",
+            "YZ": f"({offset}, 0, 0)",
+            "XZ": f"(0, {offset}, 0)",
+        }
+        plane_setup = f"_sk_wp = cq.Workplane('{plane}', origin={origin_map[plane]})\n"
+        plane_label = f"Plan {plane}" + (f" (décalage {offset}mm)" if offset != 0 else "")
+
+    # Sketch profile construction
+    rot_clause = f".transformed(rotate=(0, 0, {angle}))" if abs(angle) > 1e-4 else ""
+    if shape == "circle":
+        diameter = _safe_float(s.get("diameter", 30.0), 30.0, 0.4)
+        profile_code = f"_sk_wp.center({u}, {v}).circle({diameter / 2.0})"
+        shape_desc = f"Cercle Ø{diameter}mm"
+    elif shape == "slot":
+        w = _safe_float(s.get("width", 40.0), 40.0, 0.5)
+        h = _safe_float(s.get("height", 12.0), 12.0, 0.5)
+        profile_code = f"_sk_wp.center({u}, {v}).slot2D({w}, {h}, {angle})"
+        shape_desc = f"Rainure {w}×{h}mm"
+    elif shape == "polygon":
+        raw_pts = s.get("points") or []
+        if len(raw_pts) < 3:
+            raise ValueError("Un contour fermé nécessite au moins 3 points dans l'esquisse.")
+        pts = [(round(float(p[0]), 3), round(float(p[1]), 3)) for p in raw_pts]
+        profile_code = f"_sk_wp.center({u}, {v}){rot_clause}.polyline({pts!r}).close()"
+        shape_desc = f"Contour ({len(pts)} pts)"
+    else:
+        w = _safe_float(s.get("width", 40.0), 40.0, 0.2)
+        h = _safe_float(s.get("height", 30.0), 30.0, 0.2)
+        profile_code = f"_sk_wp.center({u}, {v}){rot_clause}.rect({w}, {h})"
+        shape_desc = f"Rectangle {w}×{h}mm"
+
+    if direction == "symmetric":
+        extrude_call = f".extrude({depth / 2.0}, both=True)"
+        dir_lbl = "symétrique"
+    elif direction == "negative":
+        extrude_call = f".extrude(-{depth})"
+        dir_lbl = "inversée"
+    else:
+        extrude_call = f".extrude({depth})"
+        dir_lbl = "normale"
+
+    c_tags = []
+    if constraints.get("concentric_origin"):
+        c_tags.append("Coïncidence(0,0)")
+    if constraints.get("lock_u0"):
+        c_tags.append("U=0")
+    if constraints.get("lock_v0"):
+        c_tags.append("V=0")
+    if abs(angle) > 1e-4:
+        c_tags.append(f"Angle={angle}°")
+    c_str = f" [{', '.join(c_tags)}]" if c_tags else ""
+
+    op_name = {"new": "Base Esquisse", "pad": "Extrusion (Pad)", "pocket": "Poche (Pocket)"}[mode]
+    header = f"# [CAO] {op_name} — {shape_desc} sur {plane_label} ({dir_lbl} {depth}mm){c_str}\n"
+
+    if mode == "new":
+        body = (
+            "import cadquery as cq\n\n"
+            + header
+            + plane_setup
+            + f"result = {profile_code}{extrude_call}\n"
+        )
+        return body
+
+    combine_line = "result = result.union(_sk_solid)\n" if mode == "pad" else "result = result.cut(_sk_solid)\n"
+    snippet = (
+        header
+        + plane_setup
+        + f"_sk_solid = {profile_code}{extrude_call}\n"
+        + combine_line
+    )
+    return base + "\n\n" + snippet
+
 
 
 

@@ -362,6 +362,41 @@ def _build_target_url(provider: str, cfg: dict, model: Optional[str]) -> str:
     return url
 
 
+def _emit_status(
+    status_file: Optional[str],
+    stage: int,
+    title: str,
+    detail: str = "",
+    status: str = "running",
+    code_lines: Optional[int] = None,
+    error: str = "",
+) -> None:
+    """Write live progress snapshot to `status_file` so the UI pipeline tracker updates in real time."""
+    if not status_file:
+        return
+    try:
+        existing = {}
+        if os.path.exists(status_file):
+            with open(status_file, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+        existing.update({
+            "stage": stage,
+            "status": status,
+            "title": title,
+            "detail": detail,
+            "error": error,
+            "updated_at": time.time(),
+        })
+        if code_lines is not None:
+            existing["code_lines"] = code_lines
+        tmp_path = status_file + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(existing, f, ensure_ascii=False)
+        os.replace(tmp_path, status_file)
+    except Exception:
+        pass
+
+
 def run_browser_harness(
     provider: str,
     prompt_text: str,
@@ -369,6 +404,7 @@ def run_browser_harness(
     timeout_sec: int = 120,
     login_wait_sec: int = 90,
     profile_dir: str = DEFAULT_PROFILE_DIR,
+    status_file: Optional[str] = None,
 ) -> Tuple[str, str]:
     """
     Launch a visible persistent browser session to submit `prompt_text` to `provider`
@@ -389,6 +425,7 @@ def run_browser_harness(
 
     os.makedirs(profile_dir, exist_ok=True)
     target_url = _build_target_url(key, cfg, model)
+    _emit_status(status_file, 2, f"Ouverture de {cfg['name']}", f"Navigation vers {target_url}…")
 
     with sync_playwright() as p:
         context = _launch_persistent_browser(p, profile_dir)
@@ -399,6 +436,7 @@ def run_browser_harness(
                 pass
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+            _emit_status(status_file, 2, f"En attente de {cfg['name']}", "Vérification de la zone de saisie (connectez-vous si demandé)…")
 
             # Wait for chat composer (avoid matching login/auth pages)
             input_loc = None
@@ -430,6 +468,7 @@ def run_browser_harness(
                     pass
 
             _fill_chat_input(page, input_loc, prompt_text)
+            _emit_status(status_file, 2, f"Prompt envoyé à {cfg['name']}", "Génération du code Python par l'IA en cours…")
             time.sleep(0.6)
 
             send_btn = _find_first_visible(page, cfg["send_selectors"], timeout_ms=2000)
@@ -472,6 +511,14 @@ def run_browser_harness(
                     else:
                         stable_ticks = 0
                     last_text = cur_text
+                    lines_n = len(cur_text.splitlines())
+                    _emit_status(
+                        status_file,
+                        3,
+                        f"Réception du code ({cfg['name']})",
+                        f"{lines_n} lignes reçues — {'finalisation…' if not is_generating else 'streaming en cours…'}",
+                        code_lines=lines_n,
+                    )
 
                     if stable_ticks >= 2 and ("result" in cur_text or "cadquery" in cur_text or "cq." in cur_text):
                         return cur_text, cfg["name"]
@@ -496,6 +543,7 @@ if __name__ == "__main__":
             model=payload.get("model"),
             timeout_sec=int(payload.get("timeout_sec", 120)),
             login_wait_sec=int(payload.get("login_wait_sec", 90)),
+            status_file=payload.get("status_file"),
         )
         print(json.dumps({"success": True, "raw_text": raw_text, "provider_name": prov_name}, ensure_ascii=False))
     except KeyboardInterrupt:

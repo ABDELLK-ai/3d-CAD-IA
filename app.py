@@ -34,6 +34,7 @@ from cad_generator import (
     import_harness_response,
     run_autonomous_web_harness,
     apply_cad_modification,
+    apply_catia_sketch,
     generate_solidworks_macro,
     generate_catia_macro,
     HARNESS_PROVIDERS,
@@ -712,8 +713,29 @@ with st.sidebar:
 
     st.divider()
 
-    # API Configuration
-    st.markdown("### 🔑 Configuration API")
+    white_mode = st.toggle("☀️ Thème Clair (White Mode)", value=False, key="st_white_mode")
+    if white_mode:
+        st.markdown("""
+        <style>
+            .stApp { background: linear-gradient(180deg, #f8fafc 0%, #e9f0fa 100%) !important; color: #0f172a !important; }
+            [data-testid="stSidebar"] { background: #ffffff !important; border-right: 1px solid rgba(15,23,42,0.1) !important; }
+            .card, .metric-card { background: #ffffff !important; border: 1px solid rgba(15,23,42,0.12) !important; color: #0f172a !important; box-shadow: 0 2px 10px rgba(15,23,42,0.05) !important; }
+            .hero-sub, .metric-card .lbl { color: #475569 !important; }
+            .pill { background: #f1f5f9 !important; color: #0f172a !important; border-color: rgba(15,23,42,0.12) !important; }
+            textarea, input, select { background-color: #ffffff !important; color: #0f172a !important; }
+        </style>
+        """, unsafe_allow_html=True)
+
+    # Presets Library (Quick load)
+    st.markdown("### 📚 Exemples Prédéfinis")
+    preset_names = ["— Choisir un modèle prêt à l'emploi —"] + list(PRESET_EXAMPLES.keys())
+    selected_preset = st.selectbox(
+        "Charger un exemple mécanique",
+        preset_names,
+        help="Charge une description technique validée dans l'éditeur.",
+    )
+
+    # Optional API Configuration (collapsed so it doesn't clutter)
     default_env_key = os.getenv("GEMINI_API_KEY", "")
     if not default_env_key and hasattr(st, "secrets"):
         try:
@@ -723,61 +745,44 @@ with st.sidebar:
     if "your_" in default_env_key.lower():
         default_env_key = ""
 
-    api_key_input = st.text_input(
-        "Clé API Google Gemini",
-        value=default_env_key,
-        type="password",
-        help="Clé gratuite sur https://aistudio.google.com/ — Permet la génération IA de n'importe quelle géométrie.",
-        placeholder="AIzaSy...",
-    )
-
-    is_key_active = bool(api_key_input and not api_key_input.startswith("your_"))
-    if is_key_active:
-        st.markdown('<span class="pill pill-green">🟢 Clé API Détectée (IA Active)</span>', unsafe_allow_html=True)
-    else:
-        st.markdown(
-            '<span class="pill pill-purple">⚡ Mode Démo Disponible (Sans clé)</span>',
-            unsafe_allow_html=True,
+    with st.expander("🔑 Options API Gemini (Optionnel)", expanded=False):
+        api_key_input = st.text_input(
+            "Clé API Google Gemini",
+            value=default_env_key,
+            type="password",
+            help="Clé gratuite sur https://aistudio.google.com/",
+            placeholder="AIzaSy...",
         )
-        st.caption(
-            "💡 [Obtenir une clé API gratuite](https://aistudio.google.com/) en 30 secondes."
+        is_key_active = bool(api_key_input and not api_key_input.startswith("your_"))
+        if is_key_active:
+            st.markdown('<span class="pill pill-green">🟢 Clé API Détectée (IA Active)</span>', unsafe_allow_html=True)
+        else:
+            st.markdown('<span class="pill pill-purple">⚡ Mode Démo / Web Harness</span>', unsafe_allow_html=True)
+            st.caption("💡 [Obtenir une clé API gratuite](https://aistudio.google.com/)")
+
+        model_choice = st.selectbox(
+            "Modèle API Gemini",
+            [
+                "Auto (Recommandé - Dernier modèle disponible)",
+                "gemini-4-neon (Gemini 4 rapide & précis)",
+                "gemini-4-carbon (Gemini 4 raisonnement avancé)",
+                "gemini-4-hydrogen (Gemini 4 code & CAO)",
+                "gemini-4-argon (Gemini 4 équilibré)",
+                "gemini-3.8-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-pro-preview",
+                "gemini-3-flash-preview",
+                "gemini-flash-latest",
+                "gemini-pro-latest",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+            ],
+            help="Auto sélectionne le modèle le plus récent et robuste disponible avec votre quota.",
         )
-
-    # Model choice
-    model_choice = st.selectbox(
-        "Moteur IA",
-        [
-            "Auto (Recommandé - Dernier modèle disponible)",
-            "gemini-4-neon (Gemini 4 rapide & précis)",
-            "gemini-4-carbon (Gemini 4 raisonnement avancé)",
-            "gemini-4-hydrogen (Gemini 4 code & CAO)",
-            "gemini-4-argon (Gemini 4 équilibré)",
-            "gemini-3.8-flash",
-            "gemini-3.6-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-pro-preview",
-            "gemini-3-flash-preview",
-            "gemini-flash-latest",
-            "gemini-pro-latest",
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-        ],
-        help="Auto sélectionne le modèle le plus récent et robuste disponible avec votre quota.",
-    )
-    selected_model = None
-    if not model_choice.startswith("Auto"):
-        selected_model = model_choice.split()[0].strip()
-
-    st.divider()
-
-    # Presets Library
-    st.markdown("### 📚 Bibliothèque d'Exemples")
-    preset_names = ["— Choisir un modèle prêt à l'emploi —"] + list(PRESET_EXAMPLES.keys())
-    selected_preset = st.selectbox(
-        "Charger un exemple mécanique",
-        preset_names,
-        help="Charge une description technique validée dans l'éditeur.",
-    )
+        selected_model = None
+        if not model_choice.startswith("Auto"):
+            selected_model = model_choice.split()[0].strip()
 
     st.divider()
 
@@ -875,7 +880,7 @@ with st.expander("🌐 Web Harness — Utiliser ChatGPT, Gemini Web ou Claude (S
     )
     harness_desc = st.text_area(
         "Description de la pièce pour le Web Harness",
-        value=user_desc,
+        value=desc_input,
         height=90,
         key="st_harness_desc",
         placeholder="Ex: Bride ronde Ø100mm avec 6 trous de 8mm...",
@@ -988,10 +993,12 @@ elif demo_clicked:
         desc_input = "Plaque percée"
 
 if trigger_generation:
-    spinner_msg = "⚡ Génération de la pièce en Mode Démo…" if force_demo_mode else "🤖 Gemini analyse la description et génère le code CadQuery…"
-    with st.spinner(spinner_msg):
+    status_label = "⚡ Génération en Mode Démo…" if force_demo_mode else "🤖 Évolution du Prompt → Pièce 3D…"
+    with st.status(status_label, expanded=True) as st_prog:
         try:
+            st.write("1️⃣ **Prompt préparé** — Analyse de la description CAO…")
             start_t = time.time()
+            st.write("2️⃣ **Moteur IA / Script** — Génération du code Python CadQuery…")
             code, step_p, props = generate_part(
                 description=desc_input,
                 api_key=api_key_input,
@@ -1002,6 +1009,13 @@ if trigger_generation:
             )
             duration = time.time() - start_t
             used_model = get_last_used_model()
+            st.write(f"3️⃣ **Code Python reçu** ({len(code.splitlines())} lignes) via `{used_model}`")
+            st.write(
+                f"4️⃣ **B-Rep OpenCASCADE compilé** — {props.get('faces_count', 0)} faces · "
+                f"Exports STEP AP214 / IGES / STL prêts"
+            )
+            st.write(f"5️⃣ **Pièce 3D prête** en {duration:.1f}s ({props.get('volume_cm3', 0)} cm³)")
+            st_prog.update(label=f"✅ Pièce 3D générée en {duration:.1f}s ({used_model})", state="complete", expanded=False)
 
             st.session_state["cq_code"] = code
             st.session_state["step_path"] = step_p
@@ -1027,6 +1041,7 @@ if trigger_generation:
             st.success(f"✅ Pièce 3D générée avec succès en {duration:.1f}s ! (Moteur : {used_model})")
 
         except Exception as exc:
+            st_prog.update(label="❌ Échec de la génération", state="error", expanded=True)
             st.error(f"❌ Erreur lors de la modélisation : {exc}")
             st.session_state["generated"] = False
 
@@ -1035,8 +1050,9 @@ if trigger_generation:
 if st.session_state.get("generated") and os.path.exists(stl_path):
     st.divider()
 
-    tab_viewer, tab_cad_tools, tab_code, tab_export, tab_history = st.tabs([
+    tab_viewer, tab_sketch, tab_cad_tools, tab_code, tab_export, tab_history = st.tabs([
         "🔭 Viewer 3D Interactif",
+        "✏️ Esquisse & Contraintes CATIA",
         "🛠️ Outils CAO (CATIA / SolidWorks)",
         "📄 Code CadQuery & Éditeur Live",
         "⬇️ Export CAO & Guide",
@@ -1087,7 +1103,64 @@ if st.session_state.get("generated") and os.path.exists(stl_path):
         center = props.get("center", (0, 0, 0))
         st.caption(f"🎯 **Centre de gravité calculé :** X = `{center[0]} mm`, Y = `{center[1]} mm`, Z = `{center[2]} mm`")
 
-    # ── TAB 2 : CATIA / SolidWorks Modification Tools ────────────────────────
+    # ── TAB 2 : CATIA Sketcher & Constraints ─────────────────────────────────
+    with tab_sketch:
+        st.markdown("<b>Esquisse & Contraintes sur Plan XY / YZ / ZX (Style CATIA Part Design)</b>", unsafe_allow_html=True)
+        sc1, sc2, sc3 = st.columns(3)
+        sk_plane = sc1.selectbox("Plan support", ["XY", "YZ", "XZ"], key="st_sk_plane")
+        sk_offset = sc2.number_input("Décalage du plan (mm)", value=0.0, step=1.0, key="st_sk_offset")
+        sk_shape = sc3.selectbox("Profil 2D", ["rect", "circle", "slot"], key="st_sk_shape")
+
+        cc1, cc2, cc3 = st.columns(3)
+        sk_conc = cc1.checkbox("Coïncidence Origine (0,0)", value=False, key="st_sk_conc")
+        sk_lock_u = cc2.checkbox("Contrainte Axe U=0", value=False, key="st_sk_lu")
+        sk_lock_v = cc3.checkbox("Contrainte Axe V=0", value=False, key="st_sk_lv")
+
+        dc1, dc2, dc3, dc4, dc5 = st.columns(5)
+        sk_u = dc1.number_input("U (mm)", value=0.0, step=1.0, key="st_sk_u")
+        sk_v = dc2.number_input("V (mm)", value=0.0, step=1.0, key="st_sk_v")
+        sk_w = dc3.number_input("Largeur / Ø (mm)", min_value=0.5, value=40.0, step=1.0, key="st_sk_w")
+        sk_h = dc4.number_input("Hauteur (mm)", min_value=0.5, value=30.0, step=1.0, key="st_sk_h")
+        sk_ang = dc5.number_input("Angle (°)", value=0.0, step=5.0, key="st_sk_ang")
+
+        oc1, oc2, oc3 = st.columns(3)
+        sk_mode = oc1.selectbox("Opération 3D", ["pad", "pocket", "new"], key="st_sk_mode")
+        sk_dir = oc2.selectbox("Direction", ["positive", "negative", "symmetric"], key="st_sk_dir")
+        sk_depth = oc3.number_input("Profondeur (mm)", min_value=0.2, value=15.0, step=1.0, key="st_sk_depth")
+
+        if st.button("✅ Valider l'esquisse CATIA & Générer 3D", use_container_width=True):
+            try:
+                prev_code = st.session_state.get("cq_code", "")
+                sk_payload = {
+                    "plane": sk_plane,
+                    "offset": sk_offset,
+                    "shape": sk_shape,
+                    "u": sk_u,
+                    "v": sk_v,
+                    "width": sk_w,
+                    "height": sk_h,
+                    "diameter": sk_w,
+                    "angle": sk_ang,
+                    "mode": sk_mode,
+                    "direction": sk_dir,
+                    "depth": sk_depth,
+                    "constraints": {
+                        "concentric_origin": sk_conc,
+                        "lock_u0": sk_lock_u,
+                        "lock_v0": sk_lock_v,
+                    },
+                }
+                sk_code = apply_catia_sketch(prev_code, sk_payload)
+                new_code, _, new_props = generate_part_from_code(sk_code, step_path, stl_path)
+                if prev_code:
+                    st.session_state.setdefault("cad_undo_stack", []).append(prev_code)
+                st.session_state["cq_code"] = new_code
+                st.session_state["props"] = new_props
+                st.rerun()
+            except Exception as exc:
+                st.error(f"❌ Erreur esquisse CATIA : {exc}")
+
+    # ── TAB 3 : CATIA / SolidWorks Modification Tools ────────────────────────
     with tab_cad_tools:
         st.markdown("<b>Outils de modification paramétrique (Style CATIA / SolidWorks)</b>", unsafe_allow_html=True)
         col_tools, col_tree = st.columns([2, 1])

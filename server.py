@@ -28,10 +28,12 @@ from cad_generator import (
     generate_part,
     generate_part_from_code,
     get_available_models,
+    get_pipeline_status,
     build_harness_prompt,
     import_harness_response,
     run_autonomous_web_harness,
     apply_cad_modification,
+    apply_catia_sketch,
     generate_solidworks_macro,
     generate_catia_macro,
     HARNESS_PROVIDERS,
@@ -110,6 +112,11 @@ class ModifyRequest(BaseModel):
     params: dict = {}
 
 
+class SketchApplyRequest(BaseModel):
+    code: Optional[str] = ""
+    sketch: dict = {}
+
+
 # ── Helper functions ────────────────────────────────────────────────────────
 def read_stl_as_base64(path: str) -> str:
     if os.path.exists(path):
@@ -122,6 +129,12 @@ def read_stl_as_base64(path: str) -> str:
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "app": "3D CAD Studio"}
+
+
+@app.get("/api/pipeline/status")
+def api_pipeline_status():
+    """Return live 5-stage prompt-to-3D generation pipeline status."""
+    return get_pipeline_status()
 
 
 @app.get("/api/presets")
@@ -309,6 +322,33 @@ def api_recalculate(req: RecalculateRequest):
         return JSONResponse(
             status_code=400,
             content={"success": False, "error": str(exc)},
+        )
+
+
+@app.post("/api/sketch/apply")
+def api_sketch_apply(req: SketchApplyRequest):
+    """Apply a CATIA-style constrained 2D sketch on XY/YZ/XZ/Face plane and extrude/cut."""
+    try:
+        sketch_code = apply_catia_sketch(req.code or "", req.sketch)
+        code, step_path, props = generate_part_from_code(
+            code=sketch_code,
+            step_output_path=DEFAULT_STEP_PATH,
+            stl_output_path=DEFAULT_STL_PATH,
+        )
+        stl_b64 = read_stl_as_base64(DEFAULT_STL_PATH)
+        return {
+            "success": True,
+            "code": code,
+            "properties": props,
+            "stl_base64": stl_b64,
+            "step_download_url": "/api/download/step",
+            "stl_download_url": "/api/download/stl",
+        }
+    except Exception as exc:
+        err_msg = str(exc).strip() or repr(exc)
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": err_msg},
         )
 
 

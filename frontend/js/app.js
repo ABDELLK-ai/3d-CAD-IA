@@ -3,7 +3,7 @@
  * Handles user interactions, API requests, code editor syncing, and metrology updates.
  */
 
-import { CADViewer } from './viewer.js?v=5';
+import { CADViewer } from './viewer.js?v=10';
 
 let viewer = null;
 let presetsData = {};
@@ -41,8 +41,9 @@ const elMassTitanium = document.getElementById('massTitanium');
 const elBtnDownloadStep = document.getElementById('btnDownloadStep');
 const elBtnDownloadStl = document.getElementById('btnDownloadStl');
 
-// Web Harness elements
-const elHarnessDesc = document.getElementById('harnessDescInput');
+// Web Harness & Theme/Pipeline elements
+const elBtnThemeToggle = document.getElementById('btnThemeToggle');
+const elApiSummaryTag = document.getElementById('apiSummaryTag');
 const elHarnessProvider = document.getElementById('harnessProvider');
 const elHarnessModelSelect = document.getElementById('harnessModelSelect');
 const elBtnHarnessAuto = document.getElementById('btnHarnessAuto');
@@ -50,6 +51,16 @@ const elBtnHarnessOpen = document.getElementById('btnHarnessOpen');
 const elHarnessResponseInput = document.getElementById('harnessResponseInput');
 const elBtnHarnessImport = document.getElementById('btnHarnessImport');
 const elHarnessStatus = document.getElementById('harnessStatus');
+
+// Live Pipeline Tracker elements
+const elPipelineMessage = document.getElementById('pipelineMessage');
+const elPipelineMeta = document.getElementById('pipelineMeta');
+const elBtnTogglePipelineDetails = document.getElementById('btnTogglePipelineDetails');
+const elPipelineDetails = document.getElementById('pipelineDetails');
+const elPipelinePromptPreview = document.getElementById('pipelinePromptPreview');
+const elPipelineLog = document.getElementById('pipelineLog');
+let pipelinePollTimer = null;
+let lastPipelineKey = '';
 
 // CATIA / SolidWorks CAD Tools elements
 const elCadToolParams = document.getElementById('cadToolParams');
@@ -69,8 +80,11 @@ const cadUndoStack = [];
 
 // ── Initialization ──────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
-  // 1. Initialize Three.js CAD Viewer
+  // 1. Initialize Three.js CAD Viewer, Sidebar Toggle & Theme
   viewer = new CADViewer('viewport-container');
+  setupSidebarToggle();
+  setupThemeToggle();
+  setupPipelineTracker();
 
   // 2. Load API key from localStorage if present
   const savedKey = localStorage.getItem('gemini_api_key') || '';
@@ -105,6 +119,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   elBtnRecalculate.addEventListener('click', onRecalculateClicked);
   setupWebHarness();
   setupCadTools();
+  setupCatiaSketcher();
   elBtnLoadPreset.addEventListener('click', () => {
     const key = elPresetSelect.value;
     if (presetsData[key]) {
@@ -127,9 +142,168 @@ function updateApiKeyStatus() {
   if (key && !key.startsWith('your_')) {
     elApiKeyBadge.className = 'badge badge-green';
     elApiKeyBadge.textContent = '🟢 IA Gemini Active';
+    if (elApiSummaryTag) elApiSummaryTag.textContent = 'Clé active';
   } else {
     elApiKeyBadge.className = 'badge badge-purple';
     elApiKeyBadge.textContent = '⚡ Mode Démo';
+    if (elApiSummaryTag) elApiSummaryTag.textContent = 'Mode Démo';
+  }
+}
+
+// ── Theme Switcher (Dark Mode / White Mode) ─────────────────────────────────
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  localStorage.setItem('cad_theme', t);
+  if (elBtnThemeToggle) {
+    elBtnThemeToggle.innerHTML = t === 'light' ? '🌙 Mode Sombre' : '☀️ Mode Clair';
+  }
+  if (viewer && typeof viewer.setTheme === 'function') {
+    viewer.setTheme(t);
+  }
+}
+
+function setupThemeToggle() {
+  const savedTheme = localStorage.getItem('cad_theme') || 'dark';
+  applyTheme(savedTheme);
+  if (elBtnThemeToggle) {
+    elBtnThemeToggle.addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+      applyTheme(cur === 'light' ? 'dark' : 'light');
+    });
+  }
+}
+
+function setupSidebarToggle() {
+  const btn = document.getElementById('btnToggleSidebar');
+  const btnRailExpand = document.getElementById('btnRailExpand');
+  const container = document.querySelector('.app-container');
+  if (!btn || !container) return;
+
+  const applySidebarState = (collapsed) => {
+    container.classList.toggle('sidebar-collapsed', collapsed);
+    btn.textContent = collapsed ? '▶ Panneau' : '◀ Panneau';
+    localStorage.setItem('cad_sidebar_collapsed', collapsed ? '1' : '0');
+    setTimeout(() => viewer && viewer.onResize && viewer.onResize(), 240);
+  };
+
+  applySidebarState(localStorage.getItem('cad_sidebar_collapsed') === '1');
+  btn.addEventListener('click', () => {
+    applySidebarState(!container.classList.contains('sidebar-collapsed'));
+  });
+
+  if (btnRailExpand) {
+    btnRailExpand.addEventListener('click', () => applySidebarState(false));
+  }
+
+  document.querySelectorAll('.rail-btn[data-open-section]').forEach((railBtn) => {
+    railBtn.addEventListener('click', () => {
+      applySidebarState(false);
+      const secId = railBtn.dataset.openSection;
+      const target = document.getElementById(secId);
+      if (target) {
+        target.open = true;
+        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
+  });
+}
+
+// ── Live Prompt-to-3D Evolution Pipeline Tracker ────────────────────────────
+function setupPipelineTracker() {
+  if (elBtnTogglePipelineDetails && elPipelineDetails) {
+    elBtnTogglePipelineDetails.addEventListener('click', () => {
+      const open = elPipelineDetails.classList.toggle('open');
+      elBtnTogglePipelineDetails.classList.toggle('active', open);
+    });
+  }
+  if (elPromptInput && elPipelinePromptPreview) {
+    elPromptInput.addEventListener('input', () => {
+      const val = elPromptInput.value.trim();
+      elPipelinePromptPreview.textContent = val || '—';
+    });
+  }
+}
+
+function appendPipelineLog(text) {
+  if (!elPipelineLog || !text) return;
+  const now = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const li = document.createElement('li');
+  li.textContent = `[${now}] ${text}`;
+  elPipelineLog.appendChild(li);
+  elPipelineLog.scrollTop = elPipelineLog.scrollHeight;
+}
+
+function resetPipelineLog(promptText) {
+  if (elPipelineLog) elPipelineLog.innerHTML = '';
+  lastPipelineKey = '';
+  if (elPipelinePromptPreview) {
+    elPipelinePromptPreview.textContent = (promptText || elPromptInput.value || '').trim() || '—';
+  }
+}
+
+function renderPipelineState(state) {
+  const stage = Number(state.stage || 0);
+  const status = state.status || 'idle';
+  const title = state.title || '';
+  const detail = state.detail || '';
+  const codeLines = state.code_lines || 0;
+  const model = state.model || '';
+
+  document.querySelectorAll('.pipeline-step[data-stage]').forEach((el) => {
+    const s = Number(el.dataset.stage);
+    el.classList.remove('active', 'done', 'error');
+    if (status === 'error' && s === stage) {
+      el.classList.add('error');
+    } else if (status === 'done' && s <= stage) {
+      el.classList.add('done');
+    } else if (s < stage) {
+      el.classList.add('done');
+    } else if (s === stage && stage > 0) {
+      el.classList.add('active');
+    }
+  });
+
+  if (elPipelineMessage) {
+    const icon = status === 'error' ? '❌' : status === 'done' ? '✅' : stage > 0 ? '⏳' : '💡';
+    elPipelineMessage.textContent = detail ? `${icon} ${title} — ${detail}` : `${icon} ${title}`;
+  }
+  if (elPipelineMeta) {
+    const parts = [];
+    if (model) parts.push(model);
+    if (codeLines > 0) parts.push(`${codeLines} lignes Python`);
+    elPipelineMeta.textContent = parts.join(' · ');
+  }
+  if (state.prompt_preview && elPipelinePromptPreview) {
+    elPipelinePromptPreview.textContent = state.prompt_preview;
+  }
+
+  const logKey = `${stage}|${status}|${title}|${detail}`;
+  if (title && logKey !== lastPipelineKey) {
+    lastPipelineKey = logKey;
+    appendPipelineLog(`${title}${detail ? ' — ' + detail : ''}`);
+  }
+}
+
+function startPipelinePolling() {
+  stopPipelinePolling();
+  pipelinePollTimer = setInterval(async () => {
+    try {
+      const res = await fetch('/api/pipeline/status');
+      if (res.ok) {
+        const st = await res.json();
+        renderPipelineState(st);
+      }
+    } catch {
+      // Ignore transient polling errors
+    }
+  }, 650);
+}
+
+function stopPipelinePolling() {
+  if (pipelinePollTimer) {
+    clearInterval(pipelinePollTimer);
+    pipelinePollTimer = null;
   }
 }
 
@@ -220,7 +394,25 @@ function setupToolbar() {
     btnRotate.classList.toggle('active', active);
   });
 
-  // 3D Pick Point, Measure & Section Clipping
+  const btnRefPlanes = document.getElementById('btnRefPlanes');
+  if (btnRefPlanes) {
+    btnRefPlanes.addEventListener('click', () => {
+      const active = viewer.toggleRefPlanes();
+      btnRefPlanes.classList.toggle('active', active);
+    });
+  }
+
+  const btnCatiaTree = document.getElementById('btnCatiaTree');
+  const elCatiaTree = document.getElementById('catiaSpecTree');
+  if (btnCatiaTree && elCatiaTree) {
+    btnCatiaTree.addEventListener('click', () => {
+      const hidden = elCatiaTree.classList.toggle('hidden');
+      btnCatiaTree.classList.toggle('active', !hidden);
+    });
+  }
+
+  // 3D Pick Point, Sketch, Measure & Section Clipping
+  const btnSketchMode = document.getElementById('btnSketchMode');
   const btnPick = document.getElementById('btnPickPoint');
   const btnMeasure = document.getElementById('btnMeasure');
   const btnClearMarkers = document.getElementById('btnClearMarkers');
@@ -231,7 +423,28 @@ function setupToolbar() {
     viewer.setPointerMode(mode);
     if (btnPick) btnPick.classList.toggle('active', mode === 'pick');
     if (btnMeasure) btnMeasure.classList.toggle('active', mode === 'measure');
+    if (btnSketchMode) btnSketchMode.classList.toggle('active', mode === 'sketch');
+    const btnSkDraw3d = document.getElementById('btnSkDraw3d');
+    if (btnSkDraw3d) btnSkDraw3d.classList.toggle('active', mode === 'sketch');
   };
+
+  if (btnSketchMode) {
+    btnSketchMode.addEventListener('click', () => {
+      const next = viewer.pointerMode === 'sketch' ? 'orbit' : 'sketch';
+      syncPointerButtons(next);
+      viewer.setSketchConfig({ active: next === 'sketch' });
+      const skTab = document.querySelector('.tab-btn[data-target="pane-sketch"]');
+      if (next === 'sketch' && skTab) skTab.click();
+      if (elHudMeasure) {
+        if (next === 'sketch') {
+          elHudMeasure.style.display = 'inline-flex';
+          elHudMeasure.innerHTML = '✏️ <b>Mode Esquisse CATIA :</b> cliquez sur le plan actif pour tracer…';
+        } else {
+          elHudMeasure.style.display = 'none';
+        }
+      }
+    });
+  }
 
   if (btnClearMarkers) {
     btnClearMarkers.addEventListener('click', clearPickAndMeasure);
@@ -291,9 +504,16 @@ function setupToolbar() {
       elHudMeasure.style.display = 'inline-flex';
       elHudMeasure.innerHTML = `🎯 Cible: <b>(${pt.x}, ${pt.y}, ${pt.z})</b> · Face ${pt.face}`;
     }
-    // Switch to CAD Tools tab so user sees the captured point & can apply an operation directly
-    const cadTabBtn = document.querySelector('.tab-btn[data-target="pane-cad-tools"]');
-    if (cadTabBtn) cadTabBtn.click();
+    // Keep user on Sketch tab if they clicked a face while sketching, else switch to CAD Tools
+    const skPane = document.getElementById('pane-sketch');
+    if (skPane && skPane.classList.contains('active')) {
+      activeSketchPlane = 'FACE';
+      document.querySelectorAll('[data-sk-plane]').forEach((b) => b.classList.toggle('active', b.dataset.skPlane === 'FACE'));
+      viewer.setSketchConfig(readSketchUiState(true));
+    } else {
+      const cadTabBtn = document.querySelector('.tab-btn[data-target="pane-cad-tools"]');
+      if (cadTabBtn) cadTabBtn.click();
+    }
 
     // Auto-select 'nearest' edge selector if user is on fillet/chamfer
     const edgeSel = elCadToolParams.querySelector('[data-param="edges"]');
@@ -350,7 +570,10 @@ async function loadPresets() {
 
 // ── Generation Handlers ─────────────────────────────────────────────────────
 async function onGeneratePreset(presetKey) {
+  resetPipelineLog(presetsData[presetKey]?.description || presetKey);
+  renderPipelineState({ stage: 1, status: 'running', title: `Exemple "${presetKey}"`, detail: 'Chargement du script paramétrique…' });
   showOverlay(`Génération du modèle "${presetKey}"...`);
+  startPipelinePolling();
   try {
     const res = await fetch('/api/generate', {
       method: 'POST',
@@ -362,8 +585,10 @@ async function onGeneratePreset(presetKey) {
     const data = await res.json();
     handleGenerationResponse(data);
   } catch (err) {
+    renderPipelineState({ stage: 4, status: 'error', title: 'Erreur de génération', detail: err.message });
     showFeedback(`Erreur: ${err.message}`, 'error');
   } finally {
+    stopPipelinePolling();
     hideOverlay();
   }
 }
@@ -375,8 +600,11 @@ async function onGenerateClicked() {
     return;
   }
 
+  resetPipelineLog(prompt);
+  renderPipelineState({ stage: 1, status: 'running', title: 'Prompt prêt', detail: 'Envoi vers le moteur IA…', prompt_preview: prompt });
   showOverlay('Génération CAO paramétrique en cours...');
   elBtnGenerate.disabled = true;
+  startPipelinePolling();
 
   try {
     const res = await fetch('/api/generate', {
@@ -392,8 +620,10 @@ async function onGenerateClicked() {
     const data = await res.json();
     handleGenerationResponse(data);
   } catch (err) {
+    renderPipelineState({ stage: 2, status: 'error', title: 'Erreur de connexion', detail: err.message });
     showFeedback(`Erreur de connexion: ${err.message}`, 'error');
   } finally {
+    stopPipelinePolling();
     hideOverlay();
     elBtnGenerate.disabled = false;
   }
@@ -426,7 +656,9 @@ async function onRecalculateClicked() {
 
 function handleGenerationResponse(data) {
   if (!data.success) {
-    showFeedback(`Échec: ${data.error || 'Erreur inconnue'}`, 'error');
+    const errMsg = data.error || data.detail || 'Erreur inconnue';
+    renderPipelineState({ stage: 4, status: 'error', title: 'Échec de génération', detail: errMsg });
+    showFeedback(`Échec: ${errMsg}`, 'error');
     return;
   }
 
@@ -436,9 +668,11 @@ function handleGenerationResponse(data) {
   updateFeatureTree(currentCode);
 
   // 2. Load 3D model into Three.js
+  let triCount = 0;
   if (data.stl_base64) {
     const stats = viewer.loadSTL(data.stl_base64);
     if (stats && elHudTri) {
+      triCount = stats.triangles || 0;
       elHudTri.innerHTML = `TRI: <b>${stats.triangles.toLocaleString()}</b>`;
     }
   }
@@ -446,6 +680,16 @@ function handleGenerationResponse(data) {
   // 3. Update Metrology Properties
   const props = data.properties || {};
   updateMetrology(props);
+
+  // 4. Mark Pipeline Step 5 Done
+  const linesCount = currentCode.split('\n').filter((l) => l.trim()).length;
+  renderPipelineState({
+    stage: 5,
+    status: 'done',
+    title: 'Pièce 3D générée et prête',
+    detail: `${(props.bbox_x || 0).toFixed(1)}×${(props.bbox_y || 0).toFixed(1)}×${(props.bbox_z || 0).toFixed(1)} mm · ${props.faces_count || 0} faces · ${triCount.toLocaleString()} triangles`,
+    code_lines: linesCount,
+  });
 
   // 4. Update Download Links
   if (data.step_download_url) {
@@ -560,23 +804,13 @@ function setupWebHarness() {
   if (elHarnessProvider) {
     elHarnessProvider.addEventListener('change', updateHarnessModels);
   }
-  // Keep description fields synchronized in both directions
-  if (elPromptInput && elHarnessDesc) {
-    elHarnessDesc.value = elPromptInput.value;
-    elPromptInput.addEventListener('input', () => {
-      elHarnessDesc.value = elPromptInput.value;
-    });
-    elHarnessDesc.addEventListener('input', () => {
-      elPromptInput.value = elHarnessDesc.value;
-    });
-  }
   if (elBtnHarnessAuto) elBtnHarnessAuto.addEventListener('click', onHarnessAutoClicked);
   if (elBtnHarnessOpen) elBtnHarnessOpen.addEventListener('click', onHarnessOpenClicked);
   if (elBtnHarnessImport) elBtnHarnessImport.addEventListener('click', onHarnessImportClicked);
 }
 
 async function onHarnessAutoClicked() {
-  const description = ((elHarnessDesc && elHarnessDesc.value) || elPromptInput.value || '').trim();
+  const description = (elPromptInput.value || '').trim();
   if (!description) {
     elHarnessStatus.textContent = '⚠️ Veuillez saisir la description de la pièce ci-dessus.';
     elHarnessStatus.style.color = '#f0883e';
@@ -584,10 +818,20 @@ async function onHarnessAutoClicked() {
   }
   const provider = elHarnessProvider.value;
   const model = elHarnessModelSelect ? elHarnessModelSelect.value : 'auto';
-  showOverlay(`Web Harness Autonome (${provider} / ${model}) : envoi du prompt et attente du code...`);
+  resetPipelineLog(description);
+  renderPipelineState({
+    stage: 1,
+    status: 'running',
+    title: `Web Harness (${provider})`,
+    detail: 'Préparation du prompt et lancement du navigateur…',
+    prompt_preview: description,
+    model: `${provider} (${model})`,
+  });
+  showOverlay(`Web Harness Autonome (${provider} / ${model}) : suivez l'avancement ci-dessus…`);
   elBtnHarnessAuto.disabled = true;
-  elHarnessStatus.textContent = `🤖 Navigateur ouvert sur ${provider} (${model})... Connectez-vous si demandé, le code sera récupéré automatiquement.`;
-  elHarnessStatus.style.color = '#79c0ff';
+  elHarnessStatus.textContent = `🤖 Navigateur ouvert sur ${provider} (${model})...`;
+  elHarnessStatus.style.color = '#58a6ff';
+  startPipelinePolling();
 
   try {
     const res = await fetch('/api/harness/auto', {
@@ -608,16 +852,18 @@ async function onHarnessAutoClicked() {
     }
     handleGenerationResponse(data);
   } catch (err) {
+    renderPipelineState({ stage: 2, status: 'error', title: 'Erreur réseau Web Harness', detail: err.message });
     elHarnessStatus.textContent = `❌ Erreur réseau: ${err.message}`;
     elHarnessStatus.style.color = '#f85149';
   } finally {
+    stopPipelinePolling();
     hideOverlay();
     elBtnHarnessAuto.disabled = false;
   }
 }
 
 async function onHarnessOpenClicked() {
-  const description = ((elHarnessDesc && elHarnessDesc.value) || elPromptInput.value || '').trim();
+  const description = (elPromptInput.value || '').trim();
   const providerKey = elHarnessProvider.value;
   elBtnHarnessOpen.disabled = true;
   try {
@@ -853,9 +1099,215 @@ function clearPickAndMeasure() {
   }
   const btnPick = document.getElementById('btnPickPoint');
   const btnMeasure = document.getElementById('btnMeasure');
+  const btnSketchMode = document.getElementById('btnSketchMode');
   if (btnPick) btnPick.classList.remove('active');
   if (btnMeasure) btnMeasure.classList.remove('active');
+  if (btnSketchMode) btnSketchMode.classList.remove('active');
   if (elHudMeasure) elHudMeasure.style.display = 'none';
+}
+
+// ── CATIA Sketcher & Plane Constraints ──────────────────────────────────────
+let activeSketchPlane = 'XY';
+let activeSketchShape = 'rect';
+
+function readSketchUiState(active = true) {
+  const num = (id, def) => {
+    const el = document.getElementById(id);
+    const v = el ? parseFloat(el.value) : def;
+    return Number.isFinite(v) ? v : def;
+  };
+  const chk = (id) => Boolean(document.getElementById(id)?.checked);
+  const val = (id, def) => document.getElementById(id)?.value || def;
+
+  return {
+    active,
+    plane: activeSketchPlane,
+    offset: num('skOffset', 0),
+    snap: num('skSnap', 5),
+    shape: activeSketchShape,
+    u: num('skU', 0),
+    v: num('skV', 0),
+    width: num('skWidth', 40),
+    height: num('skHeight', 30),
+    diameter: num('skDiameter', 30),
+    angle: num('skAngle', 0),
+    points: viewer?.sketchCfg?.points || [],
+    mode: val('skMode', 'pad'),
+    direction: val('skDirection', 'positive'),
+    depth: num('skDepth', 15),
+    point: pickedPoint3D ? [pickedPoint3D.x, pickedPoint3D.y, pickedPoint3D.z] : null,
+    constraints: {
+      concentric_origin: chk('skConcOrigin'),
+      lock_u0: chk('skLockU0'),
+      lock_v0: chk('skLockV0'),
+    },
+  };
+}
+
+function syncSketchShapeFields() {
+  const fW = document.getElementById('skFieldWidth');
+  const fH = document.getElementById('skFieldHeight');
+  const fD = document.getElementById('skFieldDia');
+  const isCircle = activeSketchShape === 'circle';
+  const isPoly = activeSketchShape === 'polygon';
+  if (fW) fW.style.display = (isCircle || isPoly) ? 'none' : 'flex';
+  if (fH) fH.style.display = (isCircle || isPoly) ? 'none' : 'flex';
+  if (fD) fD.style.display = isCircle ? 'flex' : 'none';
+}
+
+function setupCatiaSketcher() {
+  const planeBtns = document.querySelectorAll('[data-sk-plane]');
+  const treePlaneBtns = document.querySelectorAll('.plane-tree-btn[data-plane]');
+  const shapeBtns = document.querySelectorAll('[data-sk-shape]');
+
+  const selectPlane = (pl, openSketchTab = false) => {
+    activeSketchPlane = pl;
+    planeBtns.forEach((b) => b.classList.toggle('active', b.dataset.skPlane === pl));
+    treePlaneBtns.forEach((b) => b.classList.toggle('active', b.dataset.plane === pl));
+    if (openSketchTab) {
+      const skTab = document.querySelector('.tab-btn[data-target="pane-sketch"]');
+      if (skTab) skTab.click();
+    }
+    viewer.setSketchConfig(readSketchUiState(true));
+    renderCatiaSpecTree(currentCode);
+  };
+
+  planeBtns.forEach((btn) => btn.addEventListener('click', () => selectPlane(btn.dataset.skPlane, false)));
+  treePlaneBtns.forEach((btn) => btn.addEventListener('click', () => selectPlane(btn.dataset.plane, true)));
+
+  shapeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeSketchShape = btn.dataset.skShape;
+      shapeBtns.forEach((b) => b.classList.toggle('active', b.dataset.skShape === activeSketchShape));
+      syncSketchShapeFields();
+      viewer.resetSketchDrawing();
+      viewer.setSketchConfig(readSketchUiState(true));
+    });
+  });
+
+  ['skOffset', 'skSnap', 'skU', 'skV', 'skWidth', 'skHeight', 'skDiameter', 'skAngle', 'skConcOrigin', 'skLockU0', 'skLockV0'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input', () => viewer.setSketchConfig(readSketchUiState(true)));
+      el.addEventListener('change', () => viewer.setSketchConfig(readSketchUiState(true)));
+    }
+  });
+
+  const btnNormal = document.getElementById('btnSkNormalView');
+  if (btnNormal) {
+    btnNormal.addEventListener('click', () => {
+      const off = parseFloat(document.getElementById('skOffset')?.value || '0') || 0;
+      viewer.setNormalView(activeSketchPlane, off);
+      viewer.setSketchConfig(readSketchUiState(true));
+    });
+  }
+
+  const btnDraw3d = document.getElementById('btnSkDraw3d');
+  if (btnDraw3d) {
+    btnDraw3d.addEventListener('click', () => {
+      const next = viewer.pointerMode === 'sketch' ? 'orbit' : 'sketch';
+      viewer.setPointerMode(next);
+      btnDraw3d.classList.toggle('active', next === 'sketch');
+      const btnSkTop = document.getElementById('btnSketchMode');
+      if (btnSkTop) btnSkTop.classList.toggle('active', next === 'sketch');
+      viewer.setSketchConfig(readSketchUiState(true));
+      if (elHudMeasure) {
+        if (next === 'sketch') {
+          elHudMeasure.style.display = 'inline-flex';
+          elHudMeasure.innerHTML = `✏️ <b>Tracé sur ${activeSketchPlane} :</b> cliquez sur le plan dans la vue 3D…`;
+        } else {
+          elHudMeasure.style.display = 'none';
+        }
+      }
+    });
+  }
+
+  const btnReset = document.getElementById('btnSkReset');
+  if (btnReset) {
+    btnReset.addEventListener('click', () => {
+      viewer.resetSketchDrawing();
+      const hint = document.getElementById('skDrawHint');
+      if (hint) hint.textContent = 'Tracé réinitialisé. Cliquez sur le plan 3D ou saisissez les cotes.';
+    });
+  }
+
+  viewer.onSketchDrawCallback = (cfg) => {
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el && v !== undefined) el.value = v;
+    };
+    setVal('skU', cfg.u);
+    setVal('skV', cfg.v);
+    setVal('skWidth', cfg.width);
+    setVal('skHeight', cfg.height);
+    setVal('skDiameter', cfg.diameter);
+    setVal('skAngle', cfg.angle);
+    const hint = document.getElementById('skDrawHint');
+    if (hint) {
+      if (cfg.shape === 'polygon') {
+        hint.textContent = `Contour libre : ${(cfg.points || []).length} point(s) tracé(s) sur ${cfg.plane}.`;
+      } else if (cfg.pendingClicks === 1) {
+        hint.textContent = `1er point fixé en (${cfg.u}, ${cfg.v}) — cliquez le 2ème point sur le plan ${cfg.plane}.`;
+      } else {
+        hint.textContent = `Esquisse tracée sur ${cfg.plane} en (${cfg.u}, ${cfg.v}). Ajustez la profondeur puis validez !`;
+      }
+    }
+  };
+
+  const btnSkApply = document.getElementById('btnSkApply');
+  if (btnSkApply) {
+    btnSkApply.addEventListener('click', async () => {
+      const sk = readSketchUiState(true);
+      const code = (elCodeEditor.value || currentCode || '').trim();
+      const fb = document.getElementById('skFeedback');
+
+      showOverlay(`Application de l'esquisse CATIA (${sk.plane})...`);
+      btnSkApply.disabled = true;
+      try {
+        const res = await fetch('/api/sketch/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, sketch: sk }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          if (code) {
+            cadUndoStack.push(code);
+            elBtnCadUndo.disabled = false;
+          }
+          if (fb) {
+            fb.textContent = `✅ Esquisse (${sk.mode}) sur ${sk.plane} générée en 3D !`;
+            fb.style.color = '#3fb950';
+          }
+          viewer.setSketchConfig({ active: false });
+          viewer.setPointerMode('orbit');
+          document.getElementById('btnSkDraw3d')?.classList.remove('active');
+          document.getElementById('btnSketchMode')?.classList.remove('active');
+          handleGenerationResponse(data);
+        } else {
+          if (fb) {
+            fb.textContent = `❌ ${data.error || data.detail || 'Erreur esquisse'}`;
+            fb.style.color = '#f85149';
+          }
+        }
+      } catch (err) {
+        if (fb) {
+          fb.textContent = `❌ Erreur: ${err.message}`;
+          fb.style.color = '#f85149';
+        }
+      } finally {
+        hideOverlay();
+        btnSkApply.disabled = false;
+      }
+    });
+  }
+
+  // Show sketch preview automatically whenever user opens Sketch tab
+  const skTabBtn = document.querySelector('.tab-btn[data-target="pane-sketch"]');
+  if (skTabBtn) {
+    skTabBtn.addEventListener('click', () => viewer.setSketchConfig(readSketchUiState(true)));
+  }
+  syncSketchShapeFields();
 }
 
 function renderCadParams(op) {
@@ -959,7 +1411,229 @@ async function onCadUndoClicked() {
   elCadToolFeedback.style.color = '#f0883e';
 }
 
+// ── CATIA V5 Specification Tree (Overlay on 3D Viewport) ────────────────────
+const catiaExpandedNodes = new Set(['root', 'partbody', 'constraints']);
+let catiaSelectedNodeId = 'root';
+
+function parseCadBodiesFromCode(code) {
+  const bodies = [];
+  const seen = new Set();
+  const lines = (code || '').split('\n');
+  for (const raw of lines) {
+    const line = raw.trim();
+    const m = line.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)$/);
+    if (!m) continue;
+    const varName = m[1];
+    const rhs = m[2];
+    if (varName.startsWith('_') || varName === 'result') continue;
+    if (/cq\.|Workplane|\.faces\(|\.edges\(|\.union\(|\.cut\(|\.extrude\(/.test(rhs) && !seen.has(varName)) {
+      seen.add(varName);
+      bodies.push(varName);
+    }
+  }
+  return bodies;
+}
+
+function renderCatiaSpecTree(code) {
+  const container = document.getElementById('catiaSpecTree');
+  if (!container) return;
+
+  const lines = (code || '').split('\n');
+  const caoOps = [];
+  lines.forEach((l, idx) => {
+    if (l.trim().startsWith('# [CAO]')) {
+      caoOps.push({ label: l.trim().replace('# [CAO]', '').trim(), lineIndex: idx });
+    }
+  });
+  const bodies = parseCadBodiesFromCode(code);
+
+  const treeData = {
+    id: 'root',
+    icon: '📦',
+    label: 'Pièce_CAO_01 (Part1)',
+    children: [
+      {
+        id: 'planes',
+        icon: '📐',
+        label: 'Plans de référence',
+        children: [
+          { id: 'plane_xy', icon: '🟦', label: 'xy plane', action: () => selectPlaneFromTree('XY') },
+          { id: 'plane_yz', icon: '🟩', label: 'yz plane', action: () => selectPlaneFromTree('YZ') },
+          { id: 'plane_zx', icon: '🟥', label: 'zx plane', action: () => selectPlaneFromTree('XZ') },
+        ],
+      },
+      {
+        id: 'partbody',
+        icon: '⚙️',
+        label: 'Corps principal (PartBody)',
+        children: [
+          {
+            id: 'base_geom',
+            icon: '🧊',
+            label: 'Solide de base.1',
+            action: () => document.querySelector('.tab-btn[data-target="pane-cad-tools"]')?.click(),
+          },
+          ...caoOps.map((op, i) => ({
+            id: `op_${i}`,
+            icon: '🔧',
+            label: op.label,
+            deletableLine: op.lineIndex,
+            action: () => document.querySelector('.tab-btn[data-target="pane-cad-tools"]')?.click(),
+          })),
+        ],
+      },
+      ...(bodies.length
+        ? [{
+            id: 'bodies',
+            icon: '🧩',
+            label: `Composants (${bodies.length})`,
+            children: bodies.map((b, i) => ({
+              id: `body_${i}`,
+              icon: '📄',
+              label: `${b}.1`,
+              action: () => document.querySelector('.tab-btn[data-target="pane-editor"]')?.click(),
+            })),
+          }]
+        : []),
+      {
+        id: 'constraints',
+        icon: '🔗',
+        label: 'Constraints',
+        children: [
+          {
+            id: 'c_plane',
+            icon: '📏',
+            label: `Plan actif: ${activeSketchPlane}`,
+            action: () => document.querySelector('.tab-btn[data-target="pane-sketch"]')?.click(),
+          },
+          ...(pickedPoint3D
+            ? [{
+                id: 'c_pick',
+                icon: '🎯',
+                label: `Point (${pickedPoint3D.x}, ${pickedPoint3D.y}, ${pickedPoint3D.z})`,
+                action: () => document.querySelector('.tab-btn[data-target="pane-cad-tools"]')?.click(),
+              }]
+            : []),
+          {
+            id: 'c_edit',
+            icon: '✏️',
+            label: 'Éditer contraintes…',
+            action: () => document.querySelector('.tab-btn[data-target="pane-sketch"]')?.click(),
+          },
+        ],
+      },
+      {
+        id: 'apps',
+        icon: '📁',
+        label: 'Applications',
+        children: [
+          { id: 'app_step', icon: '💾', label: 'Export STEP AP214', action: () => document.getElementById('btnDownloadStep')?.click() },
+          { id: 'app_catia', icon: '⚙️', label: 'Macro CATIA (.catvbs)', action: () => document.getElementById('btnDownloadCatiaMacro')?.click() },
+          { id: 'app_sw', icon: '🧩', label: 'Macro SolidWorks (.bas)', action: () => document.getElementById('btnDownloadSwMacro')?.click() },
+        ],
+      },
+    ],
+  };
+
+  function buildNode(node) {
+    const li = document.createElement('li');
+    li.className = 'catia-tree-item';
+
+    const row = document.createElement('div');
+    row.className = 'catia-node-row' + (catiaSelectedNodeId === node.id ? ' selected' : '');
+
+    const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+    const isExpanded = catiaExpandedNodes.has(node.id);
+
+    if (hasChildren) {
+      const box = document.createElement('span');
+      box.className = 'catia-toggle-box';
+      box.textContent = isExpanded ? '−' : '+';
+      box.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (catiaExpandedNodes.has(node.id)) {
+          catiaExpandedNodes.delete(node.id);
+        } else {
+          catiaExpandedNodes.add(node.id);
+        }
+        renderCatiaSpecTree(currentCode);
+      });
+      row.appendChild(box);
+    }
+
+    const ico = document.createElement('span');
+    ico.className = 'catia-node-icon';
+    ico.textContent = node.icon;
+    row.appendChild(ico);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'catia-node-label';
+    lbl.textContent = node.label;
+    row.appendChild(lbl);
+
+    if (node.deletableLine !== undefined) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'catia-node-del';
+      del.title = 'Supprimer cette opération de l\'arbre';
+      del.textContent = '✖';
+      del.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await removeCaoBlockAtLine(node.deletableLine);
+      });
+      row.appendChild(del);
+    }
+
+    row.addEventListener('click', () => {
+      catiaSelectedNodeId = node.id;
+      if (node.action) node.action();
+      renderCatiaSpecTree(currentCode);
+    });
+
+    li.appendChild(row);
+
+    if (hasChildren && isExpanded) {
+      const ul = document.createElement('ul');
+      ul.className = 'catia-tree-children';
+      for (const ch of node.children) {
+        ul.appendChild(buildNode(ch));
+      }
+      li.appendChild(ul);
+    }
+    return li;
+  }
+
+  container.innerHTML = '';
+  const rootUl = document.createElement('ul');
+  rootUl.className = 'catia-tree-root';
+  rootUl.appendChild(buildNode(treeData));
+  container.appendChild(rootUl);
+}
+
+function selectPlaneFromTree(pl) {
+  activeSketchPlane = pl;
+  document.querySelectorAll('[data-sk-plane]').forEach((b) => b.classList.toggle('active', b.dataset.skPlane === pl));
+  document.querySelectorAll('.plane-tree-btn[data-plane]').forEach((b) => b.classList.toggle('active', b.dataset.plane === pl));
+  document.querySelector('.tab-btn[data-target="pane-sketch"]')?.click();
+  viewer.setSketchConfig(readSketchUiState(true));
+}
+
+async function removeCaoBlockAtLine(commentLineIdx) {
+  const lines = (elCodeEditor.value || currentCode || '').split('\n');
+  if (commentLineIdx < 0 || commentLineIdx >= lines.length) return;
+  let endIdx = commentLineIdx + 1;
+  while (endIdx < lines.length && lines[endIdx].trim() !== '' && !lines[endIdx].trim().startsWith('# [CAO]')) {
+    endIdx++;
+  }
+  cadUndoStack.push(lines.join('\n'));
+  elBtnCadUndo.disabled = false;
+  lines.splice(commentLineIdx, endIdx - commentLineIdx);
+  elCodeEditor.value = lines.join('\n').trim() + '\n';
+  await onRecalculateClicked();
+}
+
 function updateFeatureTree(code) {
+  renderCatiaSpecTree(code);
   if (!elFeatureTree) return;
   const lines = (code || '').split('\n');
   const ops = lines
