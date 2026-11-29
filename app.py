@@ -30,6 +30,13 @@ from cad_generator import (
     generate_part_from_code,
     get_last_used_model,
     get_part_properties,
+    build_harness_prompt,
+    import_harness_response,
+    run_autonomous_web_harness,
+    apply_cad_modification,
+    generate_solidworks_macro,
+    generate_catia_macro,
+    HARNESS_PROVIDERS,
     PRESET_EXAMPLES,
 )
 
@@ -856,10 +863,106 @@ with col_tips:
     """, unsafe_allow_html=True)
 
 
-# ─── Execution Pipeline ───────────────────────────────────────────────────────
+# ─── Web Harness (ChatGPT / Gemini Web / Claude) ─────────────────────────────
 out_dir = os.path.join(os.path.dirname(__file__), "output")
 step_path = os.path.join(out_dir, "piece.step")
 stl_path = os.path.join(out_dir, "piece.stl")
+
+with st.expander("🌐 Web Harness — Utiliser ChatGPT, Gemini Web ou Claude (Sans clé API)", expanded=False):
+    st.caption(
+        "Transférez votre prompt optimisé vers votre chat IA favori (ChatGPT, Gemini Web ou Claude), "
+        "puis collez le code Python reçu pour générer la pièce 3D."
+    )
+    harness_desc = st.text_area(
+        "Description de la pièce pour le Web Harness",
+        value=user_desc,
+        height=90,
+        key="st_harness_desc",
+        placeholder="Ex: Bride ronde Ø100mm avec 6 trous de 8mm...",
+    )
+    h_col1, h_col2, h_col3 = st.columns([1.4, 1.4, 1])
+    with h_col1:
+        harness_choice = st.selectbox(
+            "IA Web cible",
+            ["ChatGPT", "Google Gemini Web", "Claude"],
+            key="st_harness_provider",
+        )
+    provider_map = {
+        "ChatGPT": "chatgpt",
+        "Google Gemini Web": "gemini",
+        "Claude": "claude",
+    }
+    harness_models_map = {
+        "chatgpt": ["auto", "gpt-5", "gpt-4o", "o3", "o4-mini"],
+        "gemini": ["auto", "gemini-pro", "gemini-flash"],
+        "claude": ["auto", "claude-sonnet", "claude-opus"],
+    }
+    prov_key = provider_map[harness_choice]
+    with h_col2:
+        harness_model = st.selectbox(
+            "Modèle IA",
+            harness_models_map[prov_key],
+            key="st_harness_model",
+        )
+    p_info = HARNESS_PROVIDERS[prov_key]
+    harness_prompt = build_harness_prompt(harness_desc)
+    with h_col3:
+        st.write("")
+        st.write("")
+        if p_info.get("supports_query"):
+            import urllib.parse
+            target_url = f"{p_info['url']}?q={urllib.parse.quote(harness_prompt)}"
+        else:
+            target_url = p_info["url"]
+        st.link_button(f"🚀 Ouvrir {harness_choice}", target_url, use_container_width=True)
+
+    st.code(harness_prompt, language="text")
+    if st.button("🤖 Lancer Web Harness Autonome (Envoi + Récupération + Simulation 3D)", use_container_width=True):
+        if not harness_desc.strip():
+            st.warning("⚠️ Veuillez saisir la description de votre pièce ci-dessus.")
+        else:
+            with st.spinner(f"🤖 Web Harness Autonome ({harness_choice} / {harness_model}) en cours… Connectez-vous si la fenêtre du navigateur le demande."):
+                try:
+                    h_code, _, h_props = run_autonomous_web_harness(
+                        description=harness_desc,
+                        provider=prov_key,
+                        step_output_path=step_path,
+                        stl_output_path=stl_path,
+                        model=harness_model,
+                    )
+                    st.session_state["cq_code"] = h_code
+                    st.session_state["props"] = h_props
+                    st.session_state["generated"] = True
+                    st.session_state["used_model"] = f"Web Harness Auto ({harness_choice} / {harness_model})"
+                    st.session_state["cad_undo_stack"] = []
+                    st.success(f"✅ Code récupéré automatiquement depuis {harness_choice} ({harness_model}) et pièce simulée en 3D !")
+                except Exception as exc:
+                    st.error(f"❌ Web Harness Autonome : {exc}")
+
+    harness_raw = st.text_area(
+        "📥 Collez la réponse complète ou le code Python reçu de l'IA :",
+        height=130,
+        key="st_harness_raw",
+        placeholder="Collez ici la réponse de ChatGPT, Gemini ou Claude (bloc ```python ... ``` ou script brut)...",
+    )
+    if st.button("📥 Extraire & Générer la pièce 3D (Web Harness)", use_container_width=True):
+        if not harness_raw.strip():
+            st.warning("⚠️ Veuillez coller la réponse de l'IA avant d'importer.")
+        else:
+            with st.spinner("⚙️ Extraction & compilation CadQuery…"):
+                try:
+                    h_code, _, h_props = import_harness_response(harness_raw, step_path, stl_path)
+                    st.session_state["cq_code"] = h_code
+                    st.session_state["props"] = h_props
+                    st.session_state["generated"] = True
+                    st.session_state["used_model"] = f"Web Harness ({harness_choice})"
+                    st.session_state["cad_undo_stack"] = []
+                    st.success(f"✅ Pièce 3D générée depuis {harness_choice} !")
+                except Exception as exc:
+                    st.error(f"❌ Erreur lors de l'import Web Harness : {exc}")
+
+
+# ─── Execution Pipeline ───────────────────────────────────────────────────────
 
 trigger_generation = False
 force_demo_mode = False
@@ -932,8 +1035,9 @@ if trigger_generation:
 if st.session_state.get("generated") and os.path.exists(stl_path):
     st.divider()
 
-    tab_viewer, tab_code, tab_export, tab_history = st.tabs([
+    tab_viewer, tab_cad_tools, tab_code, tab_export, tab_history = st.tabs([
         "🔭 Viewer 3D Interactif",
+        "🛠️ Outils CAO (CATIA / SolidWorks)",
         "📄 Code CadQuery & Éditeur Live",
         "⬇️ Export CAO & Guide",
         "📜 Historique de Session",
@@ -983,7 +1087,205 @@ if st.session_state.get("generated") and os.path.exists(stl_path):
         center = props.get("center", (0, 0, 0))
         st.caption(f"🎯 **Centre de gravité calculé :** X = `{center[0]} mm`, Y = `{center[1]} mm`, Z = `{center[2]} mm`")
 
-    # ── TAB 2 : CadQuery Code & Live Interactive Editor ───────────────────────
+    # ── TAB 2 : CATIA / SolidWorks Modification Tools ────────────────────────
+    with tab_cad_tools:
+        st.markdown("<b>Outils de modification paramétrique (Style CATIA / SolidWorks)</b>", unsafe_allow_html=True)
+        col_tools, col_tree = st.columns([2, 1])
+
+        with col_tools:
+            use_3d_pt = st.checkbox("🎯 Cibler par coordonnées 3D précises (X, Y, Z)", value=False, key="st_use_pt")
+            pt_vals = None
+            if use_3d_pt:
+                pt_c1, pt_c2, pt_c3 = st.columns(3)
+                pt_vals = [
+                    pt_c1.number_input("Cible X (mm)", value=0.0, step=1.0, key="st_pt_x"),
+                    pt_c2.number_input("Cible Y (mm)", value=0.0, step=1.0, key="st_pt_y"),
+                    pt_c3.number_input("Cible Z (mm)", value=0.0, step=1.0, key="st_pt_z"),
+                ]
+
+            op_label = st.selectbox(
+                "Opération CAO",
+                [
+                    "🔵 Congé (Fillet)",
+                    "📐 Chanfrein (Chamfer)",
+                    "📦 Coque (Shell)",
+                    "🕳️ Perçage (Hole)",
+                    "🔩 Lamage (Counterbore)",
+                    "🔻 Fraisage (Countersink)",
+                    "➕ Bossage / Extrusion (Pad)",
+                    "➖ Poche / Enlèvement (Pocket)",
+                    "〰️ Rainure oblongue (Slot)",
+                    "🔤 Gravure / Relief Texte",
+                    "⭕ Répétition circulaire",
+                    "▦ Répétition linéaire",
+                    "🪞 Symétrie Miroir",
+                    "✂️ Coupe / Tranche Solide",
+                    "🔍 Échelle uniforme (Scale)",
+                ],
+                key="st_cad_op",
+            )
+
+            op_params = {}
+            if pt_vals is not None:
+                op_params["point"] = pt_vals
+
+            if "Congé" in op_label:
+                op_key = "fillet"
+                c1, c2 = st.columns(2)
+                op_params["radius"] = c1.number_input("Rayon (mm)", min_value=0.1, value=1.5, step=0.5)
+                op_params["edges"] = c2.selectbox("Arêtes", ["nearest" if use_3d_pt else ">Z", ">Z", "<Z", "|Z", "all", "nearest"])
+            elif "Chanfrein" in op_label:
+                op_key = "chamfer"
+                c1, c2 = st.columns(2)
+                op_params["distance"] = c1.number_input("Distance (mm)", min_value=0.1, value=1.0, step=0.5)
+                op_params["edges"] = c2.selectbox("Arêtes", ["nearest" if use_3d_pt else ">Z", ">Z", "<Z", "|Z", "all", "nearest"])
+            elif "Coque" in op_label:
+                op_key = "shell"
+                c1, c2 = st.columns(2)
+                op_params["thickness"] = c1.number_input("Épaisseur paroi (mm)", min_value=0.2, value=2.0, step=0.5)
+                op_params["face"] = c2.selectbox("Face ouverte", ["nearest" if use_3d_pt else ">Z", ">Z", "<Z", ">X", "<X", "none", "nearest"])
+            elif "Perçage" in op_label:
+                op_key = "hole"
+                c1, c2, c3 = st.columns(3)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["diameter"] = c2.number_input("Diamètre Ø (mm)", min_value=0.5, value=8.0, step=1.0)
+                op_params["depth"] = c3.number_input("Profondeur (0=traversant)", min_value=0.0, value=0.0, step=1.0)
+                c4, c5 = st.columns(2)
+                op_params["x"] = c4.number_input("Position X (mm)", value=0.0, step=1.0)
+                op_params["y"] = c5.number_input("Position Y (mm)", value=0.0, step=1.0)
+            elif "Lamage" in op_label:
+                op_key = "cbore"
+                c1, c2, c3, c4 = st.columns(4)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["diameter"] = c2.number_input("Ø Passage (mm)", min_value=0.5, value=6.0, step=0.5)
+                op_params["cbore_diameter"] = c3.number_input("Ø Lamage (mm)", min_value=1.0, value=12.0, step=0.5)
+                op_params["cbore_depth"] = c4.number_input("Prof. Lamage (mm)", min_value=0.2, value=4.0, step=0.5)
+                c5, c6, c7 = st.columns(3)
+                op_params["depth"] = c5.number_input("Prof. Totale (0=trav.)", min_value=0.0, value=0.0, step=1.0)
+                op_params["x"] = c6.number_input("X (mm)", value=0.0, step=1.0)
+                op_params["y"] = c7.number_input("Y (mm)", value=0.0, step=1.0)
+            elif "Fraisage" in op_label:
+                op_key = "csk"
+                c1, c2, c3, c4 = st.columns(4)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["diameter"] = c2.number_input("Ø Passage (mm)", min_value=0.5, value=6.0, step=0.5)
+                op_params["csk_diameter"] = c3.number_input("Ø Fraisage (mm)", min_value=1.0, value=12.0, step=0.5)
+                op_params["csk_angle"] = c4.number_input("Angle (°)", min_value=15.0, value=90.0, step=5.0)
+                c5, c6, c7 = st.columns(3)
+                op_params["depth"] = c5.number_input("Prof. Totale (0=trav.)", min_value=0.0, value=0.0, step=1.0)
+                op_params["x"] = c6.number_input("X (mm)", value=0.0, step=1.0)
+                op_params["y"] = c7.number_input("Y (mm)", value=0.0, step=1.0)
+            elif "Bossage" in op_label:
+                op_key = "pad"
+                c1, c2, c3 = st.columns(3)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["shape"] = c2.selectbox("Profil", ["circle", "rect"])
+                op_params["height"] = c3.number_input("Hauteur (mm)", min_value=0.1, value=10.0, step=1.0)
+                c4, c5, c6, c7 = st.columns(4)
+                op_params["width"] = c4.number_input("Largeur / Ø (mm)", min_value=0.5, value=20.0, step=1.0)
+                op_params["length"] = c5.number_input("Longueur (rect)", min_value=0.5, value=20.0, step=1.0)
+                op_params["x"] = c6.number_input("X (mm)", value=0.0, step=1.0)
+                op_params["y"] = c7.number_input("Y (mm)", value=0.0, step=1.0)
+            elif "Poche" in op_label:
+                op_key = "pocket"
+                c1, c2, c3 = st.columns(3)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["shape"] = c2.selectbox("Profil", ["rect", "circle"])
+                op_params["depth"] = c3.number_input("Profondeur (0=traversant)", min_value=0.0, value=5.0, step=1.0)
+                c4, c5, c6, c7 = st.columns(4)
+                op_params["width"] = c4.number_input("Largeur / Ø (mm)", min_value=0.5, value=20.0, step=1.0)
+                op_params["length"] = c5.number_input("Longueur (rect)", min_value=0.5, value=20.0, step=1.0)
+                op_params["x"] = c6.number_input("X (mm)", value=0.0, step=1.0)
+                op_params["y"] = c7.number_input("Y (mm)", value=0.0, step=1.0)
+            elif "Rainure" in op_label:
+                op_key = "slot"
+                c1, c2, c3, c4 = st.columns(4)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["length"] = c2.number_input("Longueur (mm)", min_value=1.0, value=30.0, step=1.0)
+                op_params["width"] = c3.number_input("Largeur (mm)", min_value=0.5, value=8.0, step=1.0)
+                op_params["angle"] = c4.number_input("Angle (°)", value=0.0, step=15.0)
+                c5, c6, c7 = st.columns(3)
+                op_params["depth"] = c5.number_input("Profondeur (0=trav.)", min_value=0.0, value=5.0, step=1.0)
+                op_params["x"] = c6.number_input("X (mm)", value=0.0, step=1.0)
+                op_params["y"] = c7.number_input("Y (mm)", value=0.0, step=1.0)
+            elif "Texte" in op_label:
+                op_key = "text"
+                c1, c2, c3 = st.columns(3)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["text"] = c2.text_input("Texte", value="CAD-01")
+                op_params["fontsize"] = c3.number_input("Taille (mm)", min_value=1.0, value=6.0, step=0.5)
+                c4, c5, c6 = st.columns(3)
+                op_params["depth"] = c4.number_input("Profondeur (<0 creux)", value=-0.8, step=0.2)
+                op_params["x"] = c5.number_input("X (mm)", value=0.0, step=1.0)
+                op_params["y"] = c6.number_input("Y (mm)", value=0.0, step=1.0)
+            elif "circulaire" in op_label:
+                op_key = "circular_pattern"
+                c1, c2, c3 = st.columns(3)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["count"] = c2.number_input("Nb trous", min_value=2, max_value=48, value=6, step=1)
+                op_params["bolt_radius"] = c3.number_input("Rayon (mm)", min_value=1.0, value=20.0, step=1.0)
+                c4, c5, c6, c7 = st.columns(4)
+                op_params["diameter"] = c4.number_input("Ø Trou (mm)", min_value=0.5, value=5.0, step=0.5)
+                op_params["depth"] = c5.number_input("Profondeur (0=trav.)", min_value=0.0, value=0.0, step=1.0)
+                op_params["x"] = c6.number_input("Centre X", value=0.0, step=1.0)
+                op_params["y"] = c7.number_input("Centre Y", value=0.0, step=1.0)
+            elif "linéaire" in op_label:
+                op_key = "linear_pattern"
+                c1, c2, c3 = st.columns(3)
+                op_params["face"] = c1.selectbox("Face", [">Z", "<Z", ">X", "<X", ">Y", "<Y"])
+                op_params["count_x"] = c2.number_input("Nb X", min_value=1, max_value=24, value=3, step=1)
+                op_params["count_y"] = c3.number_input("Nb Y", min_value=1, max_value=24, value=2, step=1)
+                c4, c5, c6, c7 = st.columns(4)
+                op_params["spacing_x"] = c4.number_input("Pas X (mm)", min_value=0.5, value=15.0, step=1.0)
+                op_params["spacing_y"] = c5.number_input("Pas Y (mm)", min_value=0.5, value=15.0, step=1.0)
+                op_params["diameter"] = c6.number_input("Ø Trou (mm)", min_value=0.5, value=5.0, step=0.5)
+                op_params["depth"] = c7.number_input("Profondeur (0=trav.)", min_value=0.0, value=0.0, step=1.0)
+            elif "Symétrie" in op_label:
+                op_key = "mirror"
+                c1, c2 = st.columns(2)
+                op_params["plane"] = c1.selectbox("Plan", ["YZ", "XZ", "XY"])
+                op_params["union"] = c2.checkbox("Conserver l'original (Union)", value=True)
+            elif "Coupe" in op_label:
+                op_key = "section_cut"
+                c1, c2, c3 = st.columns(3)
+                op_params["axis"] = c1.selectbox("Axe", ["Y", "X", "Z"])
+                op_params["offset"] = c2.number_input("Position (mm)", value=0.0, step=1.0)
+                op_params["keep"] = c3.selectbox("Côté conservé", ["negative", "positive"])
+            else:
+                op_key = "scale"
+                op_params["factor"] = st.number_input("Facteur d'échelle", min_value=0.1, value=1.2, step=0.1)
+
+            b1, b2 = st.columns(2)
+            with b1:
+                if st.button("✅ Appliquer l'opération CAO", use_container_width=True):
+                    try:
+                        prev_code = st.session_state.get("cq_code", "")
+                        mod_code = apply_cad_modification(prev_code, op_key, op_params)
+                        new_code, _, new_props = generate_part_from_code(mod_code, step_path, stl_path)
+                        st.session_state.setdefault("cad_undo_stack", []).append(prev_code)
+                        st.session_state["cq_code"] = new_code
+                        st.session_state["props"] = new_props
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"❌ Opération impossible : {exc}")
+            with b2:
+                undo_stack = st.session_state.get("cad_undo_stack", [])
+                if st.button("↩️ Annuler dernière opération", disabled=len(undo_stack) == 0, use_container_width=True):
+                    prev = undo_stack.pop()
+                    new_code, _, new_props = generate_part_from_code(prev, step_path, stl_path)
+                    st.session_state["cq_code"] = new_code
+                    st.session_state["props"] = new_props
+                    st.rerun()
+
+        with col_tree:
+            st.markdown("**🌳 Arbre de construction**")
+            cur_lines = st.session_state.get("cq_code", "").splitlines()
+            cao_ops = [l.strip().replace("# [CAO]", "").strip() for l in cur_lines if l.strip().startswith("# [CAO]")]
+            st.markdown("- 📦 **Corps principal** (Pièce de base)")
+            for idx, op_txt in enumerate(cao_ops, 1):
+                st.markdown(f"- `{idx}.` {op_txt}")
+
+    # ── TAB 3 : CadQuery Code & Live Interactive Editor ───────────────────────
     with tab_code:
         st.markdown('<span class="step-badge">3</span> <b>Code CadQuery & Édition en Direct</b>', unsafe_allow_html=True)
         st.caption(
@@ -1032,6 +1334,12 @@ if st.session_state.get("generated") and os.path.exists(stl_path):
     # ── TAB 3 : Export & CAD Guide ────────────────────────────────────────────
     with tab_export:
         st.markdown('<span class="step-badge">4</span> <b>Fichiers CAO et Impression 3D prêts à télécharger</b>', unsafe_allow_html=True)
+
+        if props.get("is_valid_solid"):
+            st.success(
+                f"✅ **Solide B-Rep fermé et unifié** ({props.get('solids_count', 1)} solide · "
+                f"{props.get('faces_count', 0)} faces) — Prêt pour modification directe dans CATIA V5/V6 & SolidWorks (FeatureWorks)."
+            )
 
         col_step, col_stl = st.columns(2)
 
@@ -1082,6 +1390,33 @@ if st.session_state.get("generated") and os.path.exists(stl_path):
                     mime="application/octet-stream",
                     use_container_width=True,
                 )
+
+        st.markdown("#### 🔧 Formats complémentaires & Macros d'édition CATIA / SolidWorks")
+        c_ex1, c_ex2, c_ex3, c_ex4 = st.columns(4)
+        iges_path = os.path.join(out_dir, "piece.igs")
+        dxf_path = os.path.join(out_dir, "piece.dxf")
+        with c_ex1:
+            if os.path.exists(iges_path):
+                with open(iges_path, "rb") as f:
+                    st.download_button("📐 IGES (.igs)", f.read(), "piece_mecanique.igs", use_container_width=True)
+        with c_ex2:
+            if os.path.exists(dxf_path):
+                with open(dxf_path, "rb") as f:
+                    st.download_button("✏️ Esquisse DXF (.dxf)", f.read(), "esquisse_2d.dxf", use_container_width=True)
+        with c_ex3:
+            st.download_button(
+                "🧩 Macro SolidWorks (.bas)",
+                generate_solidworks_macro("piece_mecanique.step"),
+                "import_solidworks_featureworks.bas",
+                use_container_width=True,
+            )
+        with c_ex4:
+            st.download_button(
+                "⚙️ Macro CATIA V5 (.catvbs)",
+                generate_catia_macro("piece_mecanique.step"),
+                "import_catia_partdesign.catvbs",
+                use_container_width=True,
+            )
 
         st.markdown("---")
         st.markdown("#### 📖 Guide d'Ouverture et d'Import CAO")

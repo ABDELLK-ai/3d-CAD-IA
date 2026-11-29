@@ -1,17 +1,20 @@
 <!DOCTYPE html>
 <html lang="fr">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>3D CAD Studio — Générateur CAO Paramétrique par IA</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220%200%20100%20100%22><text y=%22.9em%22 font-size=%2290%22>⚙️</text></svg>">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon"
+    href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220%200%20100%20100%22><text y=%22.9em%22 font-size=%2290%22>⚙️</text></svg>">
+  <link rel="stylesheet" href="css/style.css?v=5">
 
   <!-- Three.js + STLLoader + OrbitControls (CDN) -->
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
 </head>
+
 <body>
 
   <!-- ── Topbar ── -->
@@ -27,7 +30,8 @@
       <span class="badge badge-purple" id="apiKeyBadge">⚡ Mode Démo</span>
       <a href="https://github.com/ABDELLK-ai/3d-CAD-IA" target="_blank" class="btn-github">
         <svg height="16" width="16" viewBox="0 0 16 16" fill="currentColor">
-          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+          <path
+            d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
         </svg>
         GitHub
       </a>
@@ -49,7 +53,8 @@
           <label class="field-label" for="apiKeyInput">Clé API Google Gemini</label>
           <input type="password" id="apiKeyInput" class="input-text" placeholder="AIzaSy...">
           <span class="helper-text">
-            Clé gratuite sur <a href="https://aistudio.google.com/" target="_blank">Google AI Studio</a>. Laissez vide pour utiliser les modèles du mode démo.
+            Clé gratuite sur <a href="https://aistudio.google.com/" target="_blank">Google AI Studio</a>. Laissez vide
+            pour utiliser les modèles du mode démo.
           </span>
         </div>
         <div class="field-group">
@@ -92,28 +97,90 @@
           <span>📝 Description de la Pièce</span>
         </div>
         <div class="field-group">
-          <textarea id="promptInput" class="textarea-prompt" placeholder="Ex: Plaque rectangulaire 100x60x10mm avec 4 trous de 8mm aux coins..."></textarea>
+          <textarea id="promptInput" class="textarea-prompt"
+            placeholder="Ex: Plaque rectangulaire 100x60x10mm avec 4 trous de 8mm aux coins..."></textarea>
         </div>
         <button type="button" id="btnGenerate" class="btn-primary">
           <span>⚙️</span> Générer la géométrie 3D
         </button>
       </div>
 
+      <!-- Section: Web Harness (ChatGPT / Gemini Web / Claude) -->
+      <div class="section-card">
+        <div class="section-header">
+          <span>🌐 Web Harness (Sans clé API)</span>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="harnessDescInput">Description de la pièce</label>
+          <textarea id="harnessDescInput" class="textarea-prompt" style="min-height: 75px;"
+            placeholder="Décrivez votre pièce mécanique (ex: Bride ronde Ø100mm avec 6 trous de 8mm)..."></textarea>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="harnessProvider">IA Web Cible</label>
+          <select id="harnessProvider" class="select-ctrl">
+            <option value="chatgpt">ChatGPT (chatgpt.com)</option>
+            <option value="gemini">Google Gemini (gemini.google.com)</option>
+            <option value="claude">Claude (claude.ai)</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="harnessModelSelect">Modèle IA</label>
+          <select id="harnessModelSelect" class="select-ctrl"></select>
+        </div>
+        <button type="button" id="btnHarnessAuto" class="btn-primary" style="margin-bottom: 8px;">
+          🤖 Lancer Web Harness Autonome
+        </button>
+        <span class="helper-text" style="display:block; margin-bottom: 8px;">
+          Ouvre le navigateur, envoie le prompt à l'IA, récupère le code Python et génère la pièce automatiquement.
+        </span>
+        <details style="margin-top: 6px;">
+          <summary style="cursor:pointer; font-size:0.78rem; color:#8b949e; margin-bottom:8px;">📋 Mode manuel
+            (copier-coller)</summary>
+          <button type="button" id="btnHarnessOpen" class="btn-secondary" style="margin-bottom: 10px;">
+            🚀 Copier le prompt &amp; Ouvrir l'IA
+          </button>
+          <div class="field-group">
+            <label class="field-label" for="harnessResponseInput">Réponse / Code Python reçu</label>
+            <textarea id="harnessResponseInput" class="textarea-prompt" style="min-height: 80px;"
+              placeholder="Collez ici la réponse de ChatGPT, Gemini ou Claude (bloc ```python...``` ou texte complet)..."></textarea>
+          </div>
+          <button type="button" id="btnHarnessImport" class="btn-secondary">
+            📥 Extraire &amp; Générer la pièce 3D
+          </button>
+        </details>
+        <div id="harnessStatus" class="helper-text" style="margin-top: 6px;"></div>
+      </div>
+
       <!-- Section: Industrial CAD Exports -->
       <div class="section-card">
         <div class="section-header">
-          <span>📥 Téléchargement & Exports</span>
+          <span>📥 Téléchargement & Exports CAO</span>
+        </div>
+        <div id="brepStatusBadge" class="helper-text" style="margin-bottom: 8px; color: #3fb950;">
+          ⏳ En attente de compilation B-Rep…
         </div>
         <div class="btn-download-group">
-          <a id="btnDownloadStep" class="btn-download" href="/api/download/step" download="piece.step">
-            💾 STEP (CAO)
+          <a id="btnDownloadStep" class="btn-download" href="/api/download/step" download="piece.step" title="STEP AP214 B-Rep unifié — directement modifiable sur CATIA et SolidWorks">
+            💾 STEP AP214
           </a>
           <a id="btnDownloadStl" class="btn-download" href="/api/download/stl" download="piece.stl">
             🖨️ STL (3D)
           </a>
+          <a id="btnDownloadIges" class="btn-download" href="/api/download/iges" download="piece.igs" title="IGES B-Rep compatible CATIA V5 / SolidWorks">
+            📐 IGES (.igs)
+          </a>
+          <a id="btnDownloadDxf" class="btn-download" href="/api/download/dxf" download="piece.dxf" title="Profil d'esquisse 2D DXF pour CATIA / SolidWorks Sketcher">
+            ✏️ DXF (2D)
+          </a>
+          <a id="btnDownloadSwMacro" class="btn-download" href="/api/download/solidworks-macro" download="import_solidworks_featureworks.bas" title="Macro SolidWorks VBA : importe le STEP et lance FeatureWorks">
+            🧩 Macro SolidWorks
+          </a>
+          <a id="btnDownloadCatiaMacro" class="btn-download" href="/api/download/catia-macro" download="import_catia_partdesign.catvbs" title="Macro CATIA V5 : ouvre le STEP en PartBody éditable">
+            ⚙️ Macro CATIA V5
+          </a>
         </div>
         <span class="helper-text">
-          Compatible CATIA V5, SolidWorks, Autodesk Fusion, FreeCAD et trancheurs 3D (Cura, Bambu).
+          STEP AP214 B-Rep unifié (faces fusionnées, solide fermé) : modifiable dans <b>CATIA V5/V6</b> (Part Design) et <b>SolidWorks</b> (FeatureWorks / Édition directe).
         </span>
       </div>
 
@@ -154,6 +221,19 @@
 
           <div class="tool-sep"></div>
 
+          <!-- Interactive CAD Inspection -->
+          <button type="button" class="tool-btn" id="btnPickPoint"
+            title="Cliquer sur la pièce 3D pour placer une poche, un perçage ou un chanfrein">🎯 Cibler</button>
+          <button type="button" class="tool-btn" id="btnMeasure"
+            title="Mesurer la distance entre 2 points sur la pièce">📏 Mesurer</button>
+          <button type="button" class="tool-btn" id="btnClearMarkers"
+            title="Supprimer le point de ciblage et les mesures 3D">🧹 Effacer</button>
+          <button type="button" class="tool-btn" id="btnClip" title="Plan de coupe visuel">✂️ Coupe</button>
+          <input type="range" id="clipSlider" min="0" max="1" step="0.02" value="0.5" title="Hauteur du plan de coupe"
+            style="width:70px; display:none; accent-color:#58a6ff;">
+
+          <div class="tool-sep"></div>
+
           <!-- Snapshot -->
           <button type="button" class="tool-btn" id="btnSnapshot" title="Exporter un rendu PNG HD">📸 Capture</button>
         </div>
@@ -166,6 +246,8 @@
           <div class="hud-badge" id="hudDim">DIM: <b>—</b></div>
           <div class="hud-badge" id="hudVol">VOL: <b>—</b></div>
           <div class="hud-badge" id="hudTri">TRI: <b>—</b></div>
+          <div class="hud-badge" id="hudMeasure"
+            style="display:none; border-color: rgba(0,229,255,0.45); color:#79c0ff;"></div>
         </div>
 
         <div class="hud-bottom-right">
@@ -180,10 +262,13 @@
 
       </div>
 
-      <!-- Lower Panels (Metrology & Live Code Editor) -->
+      <!-- Lower Panels (Metrology, CATIA/SolidWorks CAD Tools & Live Code Editor) -->
       <div class="lower-tabs">
         <button type="button" class="tab-btn active" data-target="pane-metrology">
           📊 Propriétés & Métrologie B-Rep
+        </button>
+        <button type="button" class="tab-btn" data-target="pane-cad-tools">
+          🛠️ Outils CAO (CATIA / SolidWorks)
         </button>
         <button type="button" class="tab-btn" data-target="pane-editor">
           ✏️ Éditeur CadQuery Live
@@ -236,6 +321,54 @@
         </div>
       </div>
 
+      <!-- Tab: CATIA / SolidWorks CAD Tools -->
+      <div class="tab-pane" id="pane-cad-tools">
+        <div class="cad-tools-layout">
+          <div class="cad-tools-main">
+            <div class="cad-toolbar">
+              <button type="button" class="cad-op-btn active" data-op="fillet">🔵 Congé (Fillet)</button>
+              <button type="button" class="cad-op-btn" data-op="chamfer">📐 Chanfrein</button>
+              <button type="button" class="cad-op-btn" data-op="shell">📦 Coque (Shell)</button>
+              <button type="button" class="cad-op-btn" data-op="hole">🕳️ Perçage</button>
+              <button type="button" class="cad-op-btn" data-op="cbore">🔩 Lamage</button>
+              <button type="button" class="cad-op-btn" data-op="csk">🔻 Fraisage</button>
+              <button type="button" class="cad-op-btn" data-op="pad">➕ Bossage</button>
+              <button type="button" class="cad-op-btn" data-op="pocket">➖ Poche</button>
+              <button type="button" class="cad-op-btn" data-op="slot">〰️ Rainure</button>
+              <button type="button" class="cad-op-btn" data-op="text">🔤 Gravure Texte</button>
+              <button type="button" class="cad-op-btn" data-op="circular_pattern">⭕ Répét. Circulaire</button>
+              <button type="button" class="cad-op-btn" data-op="linear_pattern">▦ Répét. Linéaire</button>
+              <button type="button" class="cad-op-btn" data-op="mirror">🪞 Symétrie</button>
+              <button type="button" class="cad-op-btn" data-op="section_cut">✂️ Coupe Solide</button>
+              <button type="button" class="cad-op-btn" data-op="scale">🔍 Échelle</button>
+              <button type="button" class="cad-op-btn cad-undo-btn" id="btnCadUndo" disabled>↩️ Annuler</button>
+            </div>
+            <div class="cad-pick-bar">
+              <label class="cad-pick-toggle">
+                <input type="checkbox" id="chkUsePickPoint">
+                <span>Placer au point 3D cliqué :</span>
+              </label>
+              <span id="pickPointReadout" class="cad-pick-coords">Aucun point sélectionné</span>
+              <button type="button" id="btnActivatePickFromTools" class="tool-btn">🎯 Cliquer sur la pièce 3D</button>
+              <button type="button" id="btnClearPick" class="tool-btn" title="Supprimer le point de ciblage et les mesures">🧹 Effacer cible / mesure</button>
+            </div>
+            <div id="cadToolParams" class="cad-params-grid"></div>
+            <div style="display:flex; gap:10px; align-items:center; margin-top:10px;">
+              <button type="button" id="btnCadApply" class="btn-primary" style="width:auto; padding:8px 18px;">
+                ✅ Appliquer l'opération
+              </button>
+              <span id="cadToolFeedback" class="helper-text"></span>
+            </div>
+          </div>
+          <div class="feature-tree-panel">
+            <div class="feature-tree-title">🌳 Arbre de construction</div>
+            <ul id="featureTree" class="feature-tree">
+              <li class="feature-item">📦 Corps principal (Pièce de base)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
       <!-- Tab: Live Editor -->
       <div class="tab-pane" id="pane-editor">
         <div class="editor-container">
@@ -243,7 +376,8 @@
             <span class="editor-title">
               <span>🐍</span> Code Python CadQuery (Éditable)
             </span>
-            <button type="button" id="btnRecalculate" class="btn-primary" style="padding: 6px 14px; font-size: 0.82rem;">
+            <button type="button" id="btnRecalculate" class="btn-primary"
+              style="padding: 6px 14px; font-size: 0.82rem;">
               ⚡ Recalculer la géométrie
             </button>
           </div>
@@ -256,7 +390,7 @@
 
   </main>
 
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/app.js?v=5"></script>
 </body>
-</html>
 
+</html>

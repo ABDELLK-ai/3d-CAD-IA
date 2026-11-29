@@ -24,6 +24,21 @@ export class CADViewer {
     this.materials = {};
     this.currentMaterialKey = 'cad_blue';
 
+    // Interactive 3D picking, measurement & section clipping
+    this.stlCenterOffset = new THREE.Vector3(0, 0, 0);
+    this.pointerMode = 'orbit'; // 'orbit' | 'pick' | 'measure'
+    this.raycaster = new THREE.Raycaster();
+    this.pointerDownPos = { x: 0, y: 0 };
+    this.pickMarker = null;
+    this.measureGroup = new THREE.Group();
+    this.measurePoints = [];
+    this.onPickCallback = null;
+    this.onMeasureCallback = null;
+    this.onMeasureStepCallback = null;
+    this.onMissCallback = null;
+    this.clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 10000);
+    this.clippingEnabled = false;
+
     this.init();
   }
 
@@ -48,7 +63,11 @@ export class CADViewer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.localClippingEnabled = true;
     this.container.appendChild(this.renderer.domElement);
+
+    this.scene.add(this.measureGroup);
+    this._bindPointerEvents();
 
     // 4. Controls
     this.controls = new THREE.OrbitControls(this.camera, this.renderer.domElement);
@@ -159,9 +178,11 @@ export class CADViewer {
       const loader = new THREE.STLLoader();
       const geometry = loader.parse(buffer);
       geometry.computeVertexNormals();
+      geometry.computeBoundingBox();
+      geometry.boundingBox.getCenter(this.stlCenterOffset);
       geometry.center();
 
-      // Bounding calculation
+      // Bounding calculation (after center)
       geometry.computeBoundingBox();
       const bbox = geometry.boundingBox;
       const dx = bbox.max.x - bbox.min.x;
@@ -207,6 +228,9 @@ export class CADViewer {
       this.grid = new THREE.GridHelper(this.maxDim * 2.5, 24, 0x30363d, 0x161b22);
       this.grid.position.y = gridY;
       this.scene.add(this.grid);
+
+      // Clear previous pick/measure markers
+      this.clearMarkers();
 
       // Position camera
       this.setView('iso');
@@ -288,6 +312,158 @@ export class CADViewer {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+  }
+
+  // ── Interactive 3D Pick, Measure & Section Clipping ───────────────────────
+  setPointerMode(mode) {
+    this.pointerMode = mode || 'orbit';
+    this.renderer.domElement.style.cursor = this.pointerMode === 'orbit' ? 'grab' : 'crosshair';
+    if (this.pointerMode === 'measure') {
+      this.measurePoints = [];
+      this._clearGroup(this.measureGroup);
+    }
+  }
+
+  setClipping(enabled, ratio = 0.5) {
+    this.clippingEnabled = Boolean(enabled);
+    if (this.clippingEnabled) {
+      const halfY = (this.mesh && this.mesh.geometry && this.mesh.geometry.boundingBox)
+        ? (this.mesh.geometry.boundingBox.max.z - this.mesh.geometry.boundingBox.min.z) / 2
+        : this.maxDim / 2;
+      const cutY = -halfY + ratio * (halfY * 2 + 1);
+      this.clipPlane.constant = cutY;
+      Object.values(this.materials).forEach((m) => {
+        m.clippingPlanes = [this.clipPlane];
+      });
+    } else {
+      Object.values(this.materials).forEach((m) => {
+        m.clippingPlanes = [];
+      });
+    }
+  }
+
+  clearMarkers() {
+    if (this.pickMarker) {
+      this.scene.remove(this.pickMarker);
+      this.pickMarker = null;
+    }
+    this.measurePoints = [];
+    this._clearGroup(this.measureGroup);
+  }
+
+  _clearGroup(grp) {
+    while (grp.children.length > 0) {
+      const child = grp.children[0];
+      grp.remove(child);
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) child.material.dispose();
+    }
+  }
+
+  _bindPointerEvents() {
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', (e) => {
+      this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    });
+    dom.addEventListener('pointerup', (e) => {
+      if (this.pointerMode === 'orbit' || !this.mesh) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const distMoved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+      if (distMoved > 15) return; // Ignore orbit drags
+
+      const rect = dom.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      this.raycaster.setFromCamera(ndc, this.camera);
+      const hits = this.raycaster.intersectObject(this.mesh, false);
+      if (!hits.length) {
+        if (this.onMissCallback) this.onMissCallback(this.pointerMode);
+        return;
+      }
+
+      const hit = hits[0];
+      const worldPt = hit.point.clone();
+      const localPt = this.mesh.worldToLocal(worldPt.clone());
+      const cadPt = localPt.add(this.stlCenterOffset);
+
+      if (this.pointerMode === 'pick') {
+        const n = hit.face ? hit.face.normal : new THREE.Vector3(0, 0, 1);
+        let face = '>Z';
+        if (Math.abs(n.z) >= Math.abs(n.x) && Math.abs(n.z) >= Math.abs(n.y)) {
+          face = n.z >= 0 ? '>Z' : '<Z';
+        } else if (Math.abs(n.x) >= Math.abs(n.y)) {
+          face = n.x >= 0 ? '>X' : '<X';
+        } else {
+          face = n.y >= 0 ? '>Y' : '<Y';
+        }
+
+        if (this.pickMarker) this.scene.remove(this.pickMarker);
+        const r = Math.max(this.maxDim * 0.024, 1.4);
+        const sphere = new THREE.Mesh(
+          new THREE.SphereGeometry(r, 16, 16),
+          new THREE.MeshBasicMaterial({ color: 0x00e5ff, depthTest: false })
+        );
+        sphere.renderOrder = 999;
+        sphere.position.copy(worldPt);
+        this.pickMarker = sphere;
+        this.scene.add(this.pickMarker);
+
+        if (this.onPickCallback) {
+          this.onPickCallback({
+            x: Number(cadPt.x.toFixed(2)),
+            y: Number(cadPt.y.toFixed(2)),
+            z: Number(cadPt.z.toFixed(2)),
+            face,
+          });
+        }
+      } else if (this.pointerMode === 'measure') {
+        if (this.measurePoints.length >= 2) {
+          this.measurePoints = [];
+          this._clearGroup(this.measureGroup);
+        }
+        const r = Math.max(this.maxDim * 0.02, 1.2);
+        const dot = new THREE.Mesh(
+          new THREE.SphereGeometry(r, 14, 14),
+          new THREE.MeshBasicMaterial({ color: 0xf0883e, depthTest: false })
+        );
+        dot.renderOrder = 999;
+        dot.position.copy(worldPt);
+        this.measureGroup.add(dot);
+        this.measurePoints.push({ world: worldPt, cad: cadPt });
+
+        if (this.measurePoints.length === 1 && this.onMeasureStepCallback) {
+          this.onMeasureStepCallback({
+            x: Number(cadPt.x.toFixed(2)),
+            y: Number(cadPt.y.toFixed(2)),
+            z: Number(cadPt.z.toFixed(2)),
+          });
+        } else if (this.measurePoints.length === 2) {
+          const [a, b] = this.measurePoints;
+          const lineGeo = new THREE.BufferGeometry().setFromPoints([a.world, b.world]);
+          const lineMat = new THREE.LineBasicMaterial({ color: 0xf0883e, depthTest: false });
+          const line = new THREE.Line(lineGeo, lineMat);
+          line.renderOrder = 999;
+          this.measureGroup.add(line);
+
+          const dx = Math.abs(b.cad.x - a.cad.x);
+          const dy = Math.abs(b.cad.y - a.cad.y);
+          const dz = Math.abs(b.cad.z - a.cad.z);
+          const distance = a.cad.distanceTo(b.cad);
+          if (this.onMeasureCallback) {
+            this.onMeasureCallback({
+              p1: a.cad,
+              p2: b.cad,
+              dx: Number(dx.toFixed(2)),
+              dy: Number(dy.toFixed(2)),
+              dz: Number(dz.toFixed(2)),
+              distance: Number(distance.toFixed(2)),
+            });
+          }
+        }
+      }
+    });
   }
 }
 

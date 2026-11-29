@@ -17,9 +17,9 @@ if "CSF_FontDirectories" not in os.environ:
         if os.path.isdir(_fdir):
             os.environ["CSF_FontDirectories"] = _fdir
             break
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from dotenv import load_dotenv
@@ -28,6 +28,13 @@ from cad_generator import (
     generate_part,
     generate_part_from_code,
     get_available_models,
+    build_harness_prompt,
+    import_harness_response,
+    run_autonomous_web_harness,
+    apply_cad_modification,
+    generate_solidworks_macro,
+    generate_catia_macro,
+    HARNESS_PROVIDERS,
     DEFAULT_PREFERRED_MODELS,
     PRESET_EXAMPLES,
 )
@@ -42,6 +49,8 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 DEFAULT_STEP_PATH = os.path.join(OUTPUT_DIR, "piece.step")
 DEFAULT_STL_PATH = os.path.join(OUTPUT_DIR, "piece.stl")
+DEFAULT_IGES_PATH = os.path.join(OUTPUT_DIR, "piece.igs")
+DEFAULT_DXF_PATH = os.path.join(OUTPUT_DIR, "piece.dxf")
 
 app = FastAPI(
     title="3D CAD Studio API",
@@ -59,6 +68,15 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def disable_static_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".js", ".css", ".html")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return response
+
+
 # ── Pydantic Request Models ─────────────────────────────────────────────────
 class GenerateRequest(BaseModel):
     prompt: Optional[str] = None
@@ -69,6 +87,27 @@ class GenerateRequest(BaseModel):
 
 class RecalculateRequest(BaseModel):
     code: str
+
+
+class HarnessPromptRequest(BaseModel):
+    description: str
+
+
+class HarnessImportRequest(BaseModel):
+    raw_response: str
+
+
+class HarnessAutoRequest(BaseModel):
+    description: str
+    provider: str = "chatgpt"
+    model: Optional[str] = None
+    timeout_sec: int = 120
+
+
+class ModifyRequest(BaseModel):
+    code: str
+    operation: str
+    params: dict = {}
 
 
 # ── Helper functions ────────────────────────────────────────────────────────
@@ -147,6 +186,103 @@ def api_generate(req: GenerateRequest):
         )
 
 
+@app.post("/api/harness/prompt")
+def api_harness_prompt(req: HarnessPromptRequest):
+    """Build an optimized CadQuery prompt for external AI web chats (ChatGPT, Gemini, Claude)."""
+    return {
+        "success": True,
+        "prompt": build_harness_prompt(req.description),
+        "providers": HARNESS_PROVIDERS,
+    }
+
+
+@app.post("/api/harness/import")
+def api_harness_import(req: HarnessImportRequest):
+    """Extract, sanitize, and compile CadQuery code pasted from ChatGPT / Gemini / Claude."""
+    try:
+        code, step_path, props = import_harness_response(
+            raw_response=req.raw_response,
+            step_output_path=DEFAULT_STEP_PATH,
+            stl_output_path=DEFAULT_STL_PATH,
+        )
+        stl_b64 = read_stl_as_base64(DEFAULT_STL_PATH)
+        return {
+            "success": True,
+            "code": code,
+            "properties": props,
+            "stl_base64": stl_b64,
+            "step_download_url": "/api/download/step",
+            "stl_download_url": "/api/download/stl",
+        }
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": str(exc)},
+        )
+
+
+@app.post("/api/harness/auto")
+def api_harness_auto(req: HarnessAutoRequest):
+    """
+    Autonomously open ChatGPT / Gemini Web / Claude in a persistent browser,
+    submit the prompt, wait for the Python code, and compile & simulate the 3D part.
+    """
+    try:
+        code, step_path, props = run_autonomous_web_harness(
+            description=req.description,
+            provider=req.provider,
+            step_output_path=DEFAULT_STEP_PATH,
+            stl_output_path=DEFAULT_STL_PATH,
+            model=req.model,
+            timeout_sec=req.timeout_sec,
+        )
+        stl_b64 = read_stl_as_base64(DEFAULT_STL_PATH)
+        return {
+            "success": True,
+            "code": code,
+            "properties": props,
+            "stl_base64": stl_b64,
+            "step_download_url": "/api/download/step",
+            "stl_download_url": "/api/download/stl",
+        }
+    except Exception as exc:
+        err_msg = str(exc).strip() or repr(exc)
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": err_msg},
+        )
+
+
+@app.post("/api/modify")
+def api_modify(req: ModifyRequest):
+    """Apply a CATIA / SolidWorks-style parametric feature operation and recalculate geometry."""
+    try:
+        modified_code = apply_cad_modification(
+            code=req.code,
+            operation=req.operation,
+            params=req.params,
+        )
+        code, step_path, props = generate_part_from_code(
+            code=modified_code,
+            step_output_path=DEFAULT_STEP_PATH,
+            stl_output_path=DEFAULT_STL_PATH,
+        )
+        stl_b64 = read_stl_as_base64(DEFAULT_STL_PATH)
+        return {
+            "success": True,
+            "code": code,
+            "properties": props,
+            "stl_base64": stl_b64,
+            "step_download_url": "/api/download/step",
+            "stl_download_url": "/api/download/stl",
+        }
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": str(exc)},
+        )
+
+
 @app.post("/api/recalculate")
 def api_recalculate(req: RecalculateRequest):
     """
@@ -197,6 +333,48 @@ def download_stl():
         path=DEFAULT_STL_PATH,
         filename="piece.stl",
         media_type="model/stl",
+    )
+
+
+@app.get("/api/download/iges")
+def download_iges():
+    """Download current CAD geometry as IGES (.igs) B-Rep file for CATIA / SolidWorks."""
+    if not os.path.exists(DEFAULT_IGES_PATH):
+        raise HTTPException(status_code=404, detail="No IGES file generated yet.")
+    return FileResponse(
+        path=DEFAULT_IGES_PATH,
+        filename="piece.igs",
+        media_type="application/octet-stream",
+    )
+
+
+@app.get("/api/download/dxf")
+def download_dxf():
+    """Download 2D mid-section profile as DXF (.dxf) for CATIA / SolidWorks Sketcher."""
+    if not os.path.exists(DEFAULT_DXF_PATH):
+        raise HTTPException(status_code=404, detail="No DXF section available for this part.")
+    return FileResponse(
+        path=DEFAULT_DXF_PATH,
+        filename="piece.dxf",
+        media_type="application/dxf",
+    )
+
+
+@app.get("/api/download/solidworks-macro")
+def download_solidworks_macro():
+    """Download SolidWorks VBA macro (.bas) to import STEP and run FeatureWorks."""
+    return PlainTextResponse(
+        content=generate_solidworks_macro("piece.step"),
+        headers={"Content-Disposition": 'attachment; filename="import_solidworks_featureworks.bas"'},
+    )
+
+
+@app.get("/api/download/catia-macro")
+def download_catia_macro():
+    """Download CATIA V5 VBScript macro (.catvbs) to open STEP in Part Design."""
+    return PlainTextResponse(
+        content=generate_catia_macro("piece.step"),
+        headers={"Content-Disposition": 'attachment; filename="import_catia_partdesign.catvbs"'},
     )
 
 

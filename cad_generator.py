@@ -770,6 +770,11 @@ def get_part_properties(result) -> dict:
         mass_pla_g = volume_cm3 * 1.25
         mass_titanium_g = volume_cm3 * 4.51
 
+        solids_count = len(shape.Solids()) if hasattr(shape, "Solids") else 0
+        faces_count = len(shape.Faces()) if hasattr(shape, "Faces") else 0
+        edges_count = len(shape.Edges()) if hasattr(shape, "Edges") else 0
+        is_valid_solid = bool(solids_count >= 1 and shape.isValid()) if hasattr(shape, "isValid") else solids_count >= 1
+
         return {
             "bbox_x": round(bb.xlen, 2),
             "bbox_y": round(bb.ylen, 2),
@@ -783,6 +788,10 @@ def get_part_properties(result) -> dict:
             "mass_alu_g": round(mass_alu_g, 1),
             "mass_pla_g": round(mass_pla_g, 1),
             "mass_titanium_g": round(mass_titanium_g, 1),
+            "solids_count": solids_count,
+            "faces_count": faces_count,
+            "edges_count": edges_count,
+            "is_valid_solid": is_valid_solid,
         }
     except Exception as exc:
         return {
@@ -798,6 +807,10 @@ def get_part_properties(result) -> dict:
             "mass_alu_g": 0.0,
             "mass_pla_g": 0.0,
             "mass_titanium_g": 0.0,
+            "solids_count": 0,
+            "faces_count": 0,
+            "edges_count": 0,
+            "is_valid_solid": False,
             "error": str(exc),
         }
 
@@ -841,13 +854,160 @@ def execute_cadquery_code(code: str):
     return namespace["result"]
 
 
+def _prepare_clean_brep_shape(result):
+    """
+    Unify coplanar/cylindrical faces and collinear edges (`clean()`) and heal invalid topology
+    so CATIA V5/V6 and SolidWorks FeatureWorks import a clean, editable MANIFOLD_SOLID_BREP.
+    """
+    target = result
+    if hasattr(target, "clean"):
+        try:
+            target = target.clean()
+        except Exception:
+            pass
+
+    if isinstance(target, cq.Assembly):
+        shape = target.toCompound()
+    elif hasattr(target, "val"):
+        shape = target.val()
+    else:
+        shape = target
+
+    try:
+        if hasattr(shape, "isValid") and not shape.isValid():
+            from OCP.ShapeFix import ShapeFix_Shape
+            fixer = ShapeFix_Shape(shape.wrapped)
+            fixer.Perform()
+            shape = cq.Shape.cast(fixer.Shape())
+    except Exception:
+        pass
+    return target, shape
+
+
 def export_step(result, output_path: str) -> None:
-    """Export a CadQuery result to a STEP file (CATIA / SolidWorks compatible)."""
+    """
+    Export a CadQuery result to a clean STEP AP214 file in millimeters (`AP214IS`, `MM`)
+    with unified faces/edges so it is directly editable in CATIA & SolidWorks.
+    """
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     if isinstance(result, cq.Assembly):
         result.save(output_path)
-    else:
-        cq.exporters.export(result, output_path)
+        return
+
+    target, shape = _prepare_clean_brep_shape(result)
+    try:
+        from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs
+        from OCP.Interface import Interface_Static
+
+        Interface_Static.SetCVal_s("write.step.schema", "AP214IS")
+        Interface_Static.SetCVal_s("write.step.unit", "MM")
+        writer = STEPControl_Writer()
+        writer.Transfer(shape.wrapped, STEPControl_AsIs)
+        status = writer.Write(output_path)
+        if status == 1:
+            return
+    except Exception:
+        pass
+    cq.exporters.export(target, output_path)
+
+
+def export_iges(result, output_path: str) -> None:
+    """Export a CadQuery result to an IGES (.igs) B-Rep file for CATIA V5 / SolidWorks."""
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    _, shape = _prepare_clean_brep_shape(result)
+    from OCP.IGESControl import IGESControl_Writer, IGESControl_Controller
+
+    IGESControl_Controller.Init_s()
+    writer = IGESControl_Writer("MM", 1)
+    writer.AddShape(shape.wrapped)
+    writer.ComputeModel()
+    if not writer.Write(output_path):
+        raise RuntimeError("Échec de l'export IGES (.igs).")
+
+
+def export_dxf_section(result, output_path: str) -> bool:
+    """
+    Export a 2D mid-plane cross-section DXF (.dxf) importable as an editable Sketch
+    in CATIA Sketcher or SolidWorks Sketch. Returns True on success.
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    if isinstance(result, cq.Assembly) or not hasattr(result, "section"):
+        return False
+    try:
+        _, shape = _prepare_clean_brep_shape(result)
+        bb = shape.BoundingBox()
+        z_mid = (bb.zmin + bb.zmax) / 2.0
+        wp = cq.Workplane("XY", origin=(0, 0, z_mid)).add(shape)
+        sec = wp.section(0.0)
+        cq.exporters.export(sec, output_path, exportType="DXF")
+        return os.path.exists(output_path)
+    except Exception:
+        return False
+
+
+def generate_solidworks_macro(step_filename: str = "piece.step") -> str:
+    """
+    Generate a SolidWorks VBA macro (.bas) that imports the STEP AP214 solid
+    and automatically runs FeatureWorks to build an editable SolidWorks Feature Tree.
+    """
+    return (
+        "' SolidWorks Macro — Import STEP AP214 + Reconnaissance FeatureWorks\n"
+        "' Dans SolidWorks : Outils > Macro > Nouvelle / Executer\n"
+        "Option Explicit\n\n"
+        "Dim swApp As Object\n"
+        "Dim swModel As Object\n"
+        "Dim swFeatureWorks As Object\n\n"
+        "Sub main()\n"
+        "    Set swApp = Application.SldWorks\n"
+        "    Dim stepPath As String\n"
+        f"    stepPath = Environ(\"USERPROFILE\") & \"\\Downloads\\{step_filename}\"\n"
+        "    If Dir(stepPath) = \"\" Then\n"
+        "        stepPath = InputBox(\"Chemin complet du fichier STEP :\", \"Import SolidWorks\", stepPath)\n"
+        "    End If\n"
+        "    If stepPath = \"\" Or Dir(stepPath) = \"\" Then Exit Sub\n\n"
+        "    Dim errors As Long, warnings As Long\n"
+        "    Dim importData As Object\n"
+        "    Set importData = swApp.GetImportFileData(stepPath)\n"
+        "    Set swModel = swApp.LoadFile4(stepPath, \"r\", importData, errors)\n"
+        "    If swModel Is Nothing Then\n"
+        "        MsgBox \"Impossible d'ouvrir le fichier STEP : \" & stepPath\n"
+        "        Exit Sub\n"
+        "    End If\n\n"
+        "    ' Lancer FeatureWorks automatiquement pour convertir en fonctions SolidWorks editables\n"
+        "    On Error Resume Next\n"
+        "    Set swFeatureWorks = swApp.GetAddInObject(\"FeatureWorks.FeatureWorksApp\")\n"
+        "    If Not swFeatureWorks Is Nothing Then\n"
+        "        swFeatureWorks.RecognizeFeatures 0, 0, True\n"
+        "    Else\n"
+        "        MsgBox \"Piece STEP ouverte en Corps Solide editable. Activez le complement FeatureWorks pour convertir automatiquement l'arbre de creation.\"\n"
+        "    End If\n"
+        "End Sub\n"
+    )
+
+
+def generate_catia_macro(step_filename: str = "piece.step") -> str:
+    """
+    Generate a CATIA V5 VBScript macro (.catvbs) that opens the STEP AP214 file
+    as an editable CATPart (PartBody) and activates the Part Design workbench.
+    """
+    return (
+        "' CATIA V5 Macro (.catvbs) — Ouverture STEP en CATPart editable (Part Design)\n"
+        "' Dans CATIA V5 : Outils > Macro > Macros... > Executer\n\n"
+        "Language=\"VBSCRIPT\"\n\n"
+        "Sub CATMain()\n"
+        "    Dim fso, stepPath\n"
+        "    Set fso = CreateObject(\"Scripting.FileSystemObject\")\n"
+        f"    stepPath = CreateObject(\"WScript.Shell\").ExpandEnvironmentStrings(\"%USERPROFILE%\") & \"\\Downloads\\{step_filename}\"\n"
+        "    If Not fso.FileExists(stepPath) Then\n"
+        "        stepPath = InputBox(\"Chemin complet du fichier STEP :\", \"Import CATIA V5\", stepPath)\n"
+        "    End If\n"
+        "    If stepPath = \"\" Or Not fso.FileExists(stepPath) Then Exit Sub\n\n"
+        "    Dim doc\n"
+        "    Set doc = CATIA.Documents.Open(stepPath)\n"
+        "    CATIA.StartWorkbench \"PrtCfg\"\n"
+        "    MsgBox \"Piece ouverte dans CATIA Part Design. Vous pouvez ajouter des Esquisses, Extrusions, Poches, Conges et Chanfreins directement sur le PartBody !\", 64, \"3D CAD Studio\"\n"
+        "End Sub\n"
+    )
 
 
 def export_stl(result, output_path: str) -> None:
@@ -861,9 +1021,8 @@ def export_stl(result, output_path: str) -> None:
 
 def generate_part_from_code(code: str, step_output_path: str, stl_output_path: str) -> tuple:
     """
-    Directly execute CadQuery code, export STEP and STL files, and compute geometric properties.
-    Includes automated fallback if decorative chamfer/fillet crashes OpenCASCADE.
-    Returns (code, step_output_path, properties_dict).
+    Directly execute CadQuery code, export STEP AP214, IGES, DXF section, and STL files,
+    and compute geometric & B-Rep validity properties.
     """
     try:
         result = execute_cadquery_code(code)
@@ -880,6 +1039,12 @@ def generate_part_from_code(code: str, step_output_path: str, stl_output_path: s
 
     export_step(result, step_output_path)
     export_stl(result, stl_output_path)
+    out_dir = os.path.dirname(os.path.abspath(step_output_path))
+    try:
+        export_iges(result, os.path.join(out_dir, "piece.igs"))
+    except Exception:
+        pass
+    export_dxf_section(result, os.path.join(out_dir, "piece.dxf"))
     props = get_part_properties(result)
     return working_code, step_output_path, props
 
@@ -1008,5 +1173,415 @@ def generate_part(
                 f"Erreur d'exécution CadQuery : {exc}\n\n"
                 f"(Tentative d'auto-correction IA échouée : {repair_exc})"
             ) from exc
+
+
+# ─── Web Harness (ChatGPT / Gemini Web / Claude) ─────────────────────────────
+HARNESS_PROVIDERS = {
+    "chatgpt": {
+        "name": "ChatGPT",
+        "url": "https://chatgpt.com/",
+        "supports_query": True,
+    },
+    "gemini": {
+        "name": "Google Gemini Web",
+        "url": "https://gemini.google.com/app",
+        "supports_query": False,
+    },
+    "claude": {
+        "name": "Claude",
+        "url": "https://claude.ai/new",
+        "supports_query": True,
+    },
+}
+
+
+def build_harness_prompt(description: str) -> str:
+    """
+    Build a complete, self-contained CadQuery prompt for external AI web chats
+    (ChatGPT, Gemini Web, Claude) so the returned Python code runs directly in 3D CAD Studio.
+    """
+    desc = (description or "").strip() or "Une plaque rectangulaire 100x60x15mm avec 4 trous de 8mm aux coins."
+    return (
+        f"{SYSTEM_PROMPT}\n\n"
+        "TASK:\n"
+        "Generate CadQuery Python code for the following mechanical part description.\n"
+        "Store the final result in a variable named `result`.\n\n"
+        f"Description:\n{desc}"
+    )
+
+
+def import_harness_response(
+    raw_response: str,
+    step_output_path: str,
+    stl_output_path: str,
+) -> tuple:
+    """
+    Extract, sanitize, and compile CadQuery Python code pasted from an external AI web chat.
+    Returns (code, step_output_path, properties_dict).
+    """
+    global _LAST_USED_MODEL
+    text = (raw_response or "").strip()
+    if not text:
+        raise ValueError("La réponse collée est vide. Collez le code Python ou la réponse complète de l'IA.")
+
+    code = extract_code(text)
+    if not code:
+        code = text
+
+    _LAST_USED_MODEL = "Web Harness (ChatGPT / Gemini / Claude)"
+    return generate_part_from_code(code, step_output_path, stl_output_path)
+
+
+def run_autonomous_web_harness(
+    description: str,
+    provider: str,
+    step_output_path: str,
+    stl_output_path: str,
+    model: str = None,
+    timeout_sec: int = 120,
+) -> tuple:
+    """
+    Autonomous Web Harness pipeline:
+    1. Build the CadQuery prompt from `description`.
+    2. Run `web_harness.py` in a clean Python subprocess (avoids Windows uvicorn/asyncio loop conflicts)
+       to submit the prompt to ChatGPT / Gemini Web / Claude and wait for the code response.
+    3. Extract, sanitize, compile, and export STEP/STL + metrology.
+    Returns (code, step_output_path, properties_dict).
+    """
+    global _LAST_USED_MODEL
+    import subprocess
+    import sys
+
+    prompt_text = build_harness_prompt(description)
+    harness_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_harness.py")
+    payload = json.dumps(
+        {
+            "provider": provider,
+            "prompt_text": prompt_text,
+            "model": model,
+            "timeout_sec": timeout_sec,
+            "login_wait_sec": 90,
+        },
+        ensure_ascii=False,
+    )
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, harness_script],
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec + 110,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Le Web Harness autonome a dépassé le délai maximum ({timeout_sec}s).") from exc
+
+    stdout_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    res_data = None
+    for ln in reversed(stdout_lines):
+        if ln.startswith("{") and ln.endswith("}"):
+            try:
+                res_data = json.loads(ln)
+                break
+            except Exception:
+                continue
+
+    if not res_data or not res_data.get("success"):
+        err_msg = (res_data or {}).get("error") or (proc.stderr or "").strip() or f"Code retour {proc.returncode}"
+        raise RuntimeError(err_msg)
+
+    raw_response = res_data.get("raw_text", "")
+    provider_name = res_data.get("provider_name", provider)
+    code = extract_code(raw_response) or raw_response.strip()
+    _LAST_USED_MODEL = f"Web Harness Auto ({provider_name})"
+    return generate_part_from_code(code, step_output_path, stl_output_path)
+
+
+# ─── CATIA / SolidWorks-style Parametric Part Modifications ──────────────────
+_VALID_FACES = {">Z", "<Z", ">X", "<X", ">Y", "<Y"}
+_VALID_EDGE_SELECTORS = {"all", "nearest", ">Z", "<Z", "|Z", ">X", "<X", ">Y", "<Y"}
+
+
+def _safe_float(val, default: float, min_val: float = None) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        num = default
+    if min_val is not None and num < min_val:
+        raise ValueError(f"La valeur doit être >= {min_val} (reçu : {num}).")
+    return num
+
+
+def _safe_int(val, default: int, min_val: int = 1, max_val: int = 64) -> int:
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        num = default
+    if num < min_val or num > max_val:
+        raise ValueError(f"La valeur entière doit être entre {min_val} et {max_val} (reçu : {num}).")
+    return num
+
+
+def _parse_pick_point(params: dict):
+    """Extract optional 3D pick point (px, py, pz) if `use_point` is active or `point` is passed."""
+    pt = params.get("point")
+    if isinstance(pt, (list, tuple)) and len(pt) == 3:
+        return (round(float(pt[0]), 3), round(float(pt[1]), 3), round(float(pt[2]), 3))
+    if params.get("use_point"):
+        return (
+            round(_safe_float(params.get("pick_x", 0.0), 0.0), 3),
+            round(_safe_float(params.get("pick_y", 0.0), 0.0), 3),
+            round(_safe_float(params.get("pick_z", 0.0), 0.0), 3),
+        )
+    return None
+
+
+def _build_workplane_prefix(params: dict) -> tuple:
+    """
+    Build the CadQuery workplane preamble and location label for face-based features.
+    Supports both 3D clicked point targeting (`NearestToPointSelector` + `toLocalCoords`)
+    and traditional face + (x, y) offset targeting.
+    """
+    pt = _parse_pick_point(params)
+    face = params.get("face", ">Z")
+    if pt is not None or face == "nearest":
+        if pt is None:
+            pt = (0.0, 0.0, 0.0)
+        px, py, pz = pt
+        setup = (
+            f"_wp = result.faces(cq.NearestToPointSelector(({px}, {py}, {pz}))).workplane()\n"
+            f"_loc = _wp.plane.toLocalCoords(cq.Vector({px}, {py}, {pz}))\n"
+            f"_wp = _wp.center(_loc.x, _loc.y)\n"
+        )
+        loc_desc = f"au point 3D ({px}, {py}, {pz})"
+        return setup, "_wp", loc_desc
+
+    if face not in _VALID_FACES:
+        face = ">Z"
+    cx = _safe_float(params.get("x", 0.0), 0.0)
+    cy = _safe_float(params.get("y", 0.0), 0.0)
+    setup = ""
+    expr = f"result.faces('{face}').workplane().center({cx}, {cy})"
+    loc_desc = f"sur '{face}' en ({cx}, {cy})"
+    return setup, expr, loc_desc
+
+
+def apply_cad_modification(code: str, operation: str, params: dict) -> str:
+    """
+    Append a CATIA / SolidWorks-style parametric feature operation to existing CadQuery code.
+    Supports 3D pick-point targeting and operations:
+    fillet, chamfer, shell, hole, cbore, csk, pad, pocket, slot, text,
+    circular_pattern, linear_pattern, mirror, section_cut, scale.
+    """
+    base = (code or "").strip()
+    if not base:
+        raise ValueError("Aucun code CadQuery actif à modifier.")
+
+    op = (operation or "").strip().lower()
+    p = params or {}
+    pt = _parse_pick_point(p)
+
+    if op == "fillet":
+        radius = _safe_float(p.get("radius", 1.5), 1.5, 0.05)
+        edges = p.get("edges", ">Z")
+        if edges == "nearest" or (pt is not None and edges == "nearest"):
+            px, py, pz = pt or (0.0, 0.0, 0.0)
+            snippet = (
+                f"\n# [CAO] Congé (Fillet) R={radius}mm sur arête proche de ({px}, {py}, {pz})\n"
+                f"result = result.edges(cq.NearestToPointSelector(({px}, {py}, {pz}))).fillet({radius})\n"
+            )
+        else:
+            if edges not in _VALID_EDGE_SELECTORS:
+                edges = ">Z"
+            sel = ".edges()" if edges == "all" else f".edges('{edges}')"
+            snippet = f"\n# [CAO] Congé (Fillet) R={radius}mm sur arêtes ({edges})\nresult = result{sel}.fillet({radius})\n"
+
+    elif op == "chamfer":
+        dist = _safe_float(p.get("distance", 1.0), 1.0, 0.05)
+        edges = p.get("edges", ">Z")
+        if edges == "nearest" or (pt is not None and edges == "nearest"):
+            px, py, pz = pt or (0.0, 0.0, 0.0)
+            snippet = (
+                f"\n# [CAO] Chanfrein (Chamfer) {dist}mm sur arête proche de ({px}, {py}, {pz})\n"
+                f"result = result.edges(cq.NearestToPointSelector(({px}, {py}, {pz}))).chamfer({dist})\n"
+            )
+        else:
+            if edges not in _VALID_EDGE_SELECTORS:
+                edges = ">Z"
+            sel = ".edges()" if edges == "all" else f".edges('{edges}')"
+            snippet = f"\n# [CAO] Chanfrein (Chamfer) {dist}mm sur arêtes ({edges})\nresult = result{sel}.chamfer({dist})\n"
+
+    elif op == "shell":
+        thickness = _safe_float(p.get("thickness", 2.0), 2.0, 0.1)
+        face = p.get("face", ">Z")
+        if face == "none":
+            snippet = f"\n# [CAO] Coque (Shell) fermée épaisseur {thickness}mm\nresult = result.shell(-{thickness})\n"
+        elif face == "nearest" or (pt is not None and face == "nearest"):
+            px, py, pz = pt or (0.0, 0.0, 0.0)
+            snippet = (
+                f"\n# [CAO] Coque (Shell) face proche de ({px}, {py}, {pz}) épaisseur {thickness}mm\n"
+                f"result = result.faces(cq.NearestToPointSelector(({px}, {py}, {pz}))).shell(-{thickness})\n"
+            )
+        else:
+            if face not in _VALID_FACES:
+                face = ">Z"
+            snippet = f"\n# [CAO] Coque (Shell) face '{face}' épaisseur {thickness}mm\nresult = result.faces('{face}').shell(-{thickness})\n"
+
+    elif op == "hole":
+        diameter = _safe_float(p.get("diameter", 8.0), 8.0, 0.2)
+        depth = _safe_float(p.get("depth", 0.0), 0.0, 0.0)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        if depth > 0:
+            snippet = (
+                f"\n# [CAO] Perçage borgne Ø{diameter}mm prof. {depth}mm {loc_desc}\n"
+                f"{setup}result = {wp_expr}.hole({diameter}, {depth})\n"
+            )
+        else:
+            snippet = (
+                f"\n# [CAO] Perçage traversant Ø{diameter}mm {loc_desc}\n"
+                f"{setup}result = {wp_expr}.hole({diameter})\n"
+            )
+
+    elif op == "cbore":
+        diameter = _safe_float(p.get("diameter", 6.0), 6.0, 0.2)
+        cbore_dia = _safe_float(p.get("cbore_diameter", 12.0), 12.0, diameter + 0.2)
+        cbore_depth = _safe_float(p.get("cbore_depth", 4.0), 4.0, 0.1)
+        depth = _safe_float(p.get("depth", 0.0), 0.0, 0.0)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        depth_arg = f", depth={depth}" if depth > 0 else ""
+        snippet = (
+            f"\n# [CAO] Lamage (Counterbore) Ø{diameter}/Ø{cbore_dia}mm prof. {cbore_depth}mm {loc_desc}\n"
+            f"{setup}result = {wp_expr}.cboreHole({diameter}, {cbore_dia}, {cbore_depth}{depth_arg})\n"
+        )
+
+    elif op == "csk":
+        diameter = _safe_float(p.get("diameter", 6.0), 6.0, 0.2)
+        csk_dia = _safe_float(p.get("csk_diameter", 12.0), 12.0, diameter + 0.2)
+        csk_angle = _safe_float(p.get("csk_angle", 90.0), 90.0, 10.0)
+        depth = _safe_float(p.get("depth", 0.0), 0.0, 0.0)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        depth_arg = f", depth={depth}" if depth > 0 else ""
+        snippet = (
+            f"\n# [CAO] Fraisage (Countersink) Ø{diameter}/Ø{csk_dia}mm {csk_angle}° {loc_desc}\n"
+            f"{setup}result = {wp_expr}.cskHole({diameter}, {csk_dia}, {csk_angle}{depth_arg})\n"
+        )
+
+    elif op == "pad":
+        shape = p.get("shape", "circle")
+        height = _safe_float(p.get("height", 10.0), 10.0, 0.1)
+        w = _safe_float(p.get("width", 20.0), 20.0, 0.2)
+        l = _safe_float(p.get("length", 20.0), 20.0, 0.2)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        sketch = f".rect({w}, {l})" if shape == "rect" else f".circle({w / 2.0})"
+        snippet = (
+            f"\n# [CAO] Bossage / Extrusion ({shape}) H={height}mm {loc_desc}\n"
+            f"{setup}result = {wp_expr}{sketch}.extrude({height})\n"
+        )
+
+    elif op == "pocket":
+        shape = p.get("shape", "rect")
+        depth = _safe_float(p.get("depth", 5.0), 5.0, 0.0)
+        w = _safe_float(p.get("width", 20.0), 20.0, 0.2)
+        l = _safe_float(p.get("length", 20.0), 20.0, 0.2)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        sketch = f".rect({w}, {l})" if shape == "rect" else f".circle({w / 2.0})"
+        cut_op = f".cutBlind(-{depth})" if depth > 0 else ".cutThruAll()"
+        snippet = (
+            f"\n# [CAO] Poche / Enlèvement ({shape}) {loc_desc}\n"
+            f"{setup}result = {wp_expr}{sketch}{cut_op}\n"
+        )
+
+    elif op == "slot":
+        length = _safe_float(p.get("length", 30.0), 30.0, 1.0)
+        width = _safe_float(p.get("width", 8.0), 8.0, 0.5)
+        angle = _safe_float(p.get("angle", 0.0), 0.0)
+        depth = _safe_float(p.get("depth", 5.0), 5.0, 0.0)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        cut_op = f".cutBlind(-{depth})" if depth > 0 else ".cutThruAll()"
+        snippet = (
+            f"\n# [CAO] Rainure oblongue {length}x{width}mm ({angle}°) {loc_desc}\n"
+            f"{setup}result = {wp_expr}.slot2D({length}, {width}, {angle}){cut_op}\n"
+        )
+
+    elif op == "text":
+        txt = str(p.get("text", "CAD")).strip() or "CAD"
+        fontsize = _safe_float(p.get("fontsize", 6.0), 6.0, 1.0)
+        depth = _safe_float(p.get("depth", -0.8), -0.8)
+        if abs(depth) < 0.05:
+            depth = -0.8
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        mode_lbl = "Gravure" if depth < 0 else "Relief"
+        snippet = (
+            f"\n# [CAO] {mode_lbl} texte {txt!r} {loc_desc}\n"
+            f"{setup}result = {wp_expr}.text({txt!r}, fontsize={fontsize}, distance={depth})\n"
+        )
+
+    elif op == "circular_pattern":
+        count = _safe_int(p.get("count", 6), 6, 2, 48)
+        bolt_radius = _safe_float(p.get("bolt_radius", 20.0), 20.0, 1.0)
+        diameter = _safe_float(p.get("diameter", 5.0), 5.0, 0.2)
+        depth = _safe_float(p.get("depth", 0.0), 0.0, 0.0)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        hole_call = f".hole({diameter}, {depth})" if depth > 0 else f".hole({diameter})"
+        snippet = (
+            f"\n# [CAO] Répétition circulaire {count}×Ø{diameter}mm R={bolt_radius}mm {loc_desc}\n"
+            f"{setup}result = {wp_expr}.polarArray({bolt_radius}, 0, 360, {count}){hole_call}\n"
+        )
+
+    elif op == "linear_pattern":
+        count_x = _safe_int(p.get("count_x", 3), 3, 1, 24)
+        count_y = _safe_int(p.get("count_y", 2), 2, 1, 24)
+        spacing_x = _safe_float(p.get("spacing_x", 15.0), 15.0, 0.5)
+        spacing_y = _safe_float(p.get("spacing_y", 15.0), 15.0, 0.5)
+        diameter = _safe_float(p.get("diameter", 5.0), 5.0, 0.2)
+        depth = _safe_float(p.get("depth", 0.0), 0.0, 0.0)
+        setup, wp_expr, loc_desc = _build_workplane_prefix(p)
+        hole_call = f".hole({diameter}, {depth})" if depth > 0 else f".hole({diameter})"
+        snippet = (
+            f"\n# [CAO] Répétition linéaire {count_x}×{count_y} (Ø{diameter}mm) {loc_desc}\n"
+            f"{setup}result = {wp_expr}.rarray({spacing_x}, {spacing_y}, {count_x}, {count_y}){hole_call}\n"
+        )
+
+    elif op == "mirror":
+        plane = str(p.get("plane", "YZ")).upper()
+        if plane not in {"XY", "XZ", "YZ"}:
+            plane = "YZ"
+        union_flag = bool(p.get("union", True))
+        snippet = (
+            f"\n# [CAO] Symétrie Miroir plan {plane} (union={union_flag})\n"
+            f"result = result.mirror(mirrorPlane='{plane}', union={union_flag})\n"
+        )
+
+    elif op == "section_cut":
+        axis = str(p.get("axis", "Y")).upper()
+        if axis not in {"X", "Y", "Z"}:
+            axis = "Y"
+        offset = _safe_float(p.get("offset", 0.0), 0.0)
+        keep = str(p.get("keep", "negative")).lower()
+        sign = 1.0 if keep == "negative" else -1.0
+        box_size = 5000.0
+        cx = offset + sign * (box_size / 2.0) if axis == "X" else 0.0
+        cy = offset + sign * (box_size / 2.0) if axis == "Y" else 0.0
+        cz = offset + sign * (box_size / 2.0) if axis == "Z" else 0.0
+        snippet = (
+            f"\n# [CAO] Coupe / Tranche selon {axis}={offset}mm\n"
+            f"_cutter = cq.Workplane('XY').box({box_size}, {box_size}, {box_size}).translate(({cx}, {cy}, {cz}))\n"
+            f"result = result.cut(_cutter)\n"
+        )
+
+    elif op == "scale":
+        factor = _safe_float(p.get("factor", 1.2), 1.2, 0.05)
+        snippet = (
+            f"\n# [CAO] Mise à l'échelle uniforme x{factor}\n"
+            f"result = cq.Workplane('XY').add(result.val().scale({factor}))\n"
+        )
+
+    else:
+        raise ValueError(f"Opération CAO inconnue : {operation}")
+
+    return base + "\n" + snippet.lstrip("\n")
+
 
 

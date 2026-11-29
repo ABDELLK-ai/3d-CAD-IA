@@ -614,3 +614,140 @@ body {
   color: #f85149;
 }
 
+/* ── CATIA / SolidWorks CAD Modification Tools ──────────────────────────── */
+.cad-tools-layout {
+  display: grid;
+  grid-template-columns: 1fr 260px;
+  gap: 1rem;
+}
+
+@media (max-width: 900px) {
+  .cad-tools-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cad-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cad-op-btn {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.cad-op-btn:hover {
+  background: rgba(88, 166, 255, 0.14);
+  border-color: var(--accent-blue);
+}
+
+.cad-op-btn.active {
+  background: rgba(88, 166, 255, 0.22);
+  border-color: var(--accent-blue);
+  color: #79c0ff;
+}
+
+.cad-undo-btn {
+  margin-left: auto;
+  border-color: rgba(240, 136, 62, 0.4);
+  color: #f0883e;
+}
+
+.cad-undo-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cad-params-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+  gap: 10px;
+  background: rgba(5, 7, 12, 0.6);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+
+.cad-param-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cad-param-field label {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.feature-tree-panel {
+  background: rgba(5, 7, 12, 0.65);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.feature-tree-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent-blue);
+  margin-bottom: 8px;
+}
+
+.feature-tree {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.feature-item {
+  font-size: 0.76rem;
+  font-family: var(--font-mono);
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.04);
+  padding: 5px 8px;
+  border-radius: 4px;
+  border-left: 2px solid var(--accent-blue);
+}
+
+.cad-pick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  background: rgba(0, 229, 255, 0.06);
+  border: 1px solid rgba(0, 229, 255, 0.25);
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+}
+
+.cad-pick-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-main);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cad-pick-coords {
+  font-family: var(--font-mono);
+  color: #79c0ff;
+  font-size: 0.76rem;
+}
+
